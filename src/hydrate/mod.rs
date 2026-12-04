@@ -32,12 +32,25 @@ pub fn hydrate_slice(spec: &SliceSpec, repo_root: &Path, max_symbols: usize) -> 
 
     let all_syms = extract_symbols(&full_path, &content);
     let selected: Vec<&SymbolSpan> = if spec.symbols.is_empty() {
-        // Prefer public/exported symbols first, then top definitions up to max_symbols
-        let mut pubs: Vec<&SymbolSpan> = all_syms.iter().filter(|s| s.is_public).collect();
-        if pubs.is_empty() {
-            pubs = all_syms.iter().collect();
+        // Prefer public/exported symbols first, then fill remaining slots up to max_symbols
+        // with file-local symbols (e.g. C++ anonymous-namespace helpers or Rust/Go binary fns).
+        let mut chosen: Vec<&SymbolSpan> = all_syms
+            .iter()
+            .filter(|s| s.is_public)
+            .take(max_symbols)
+            .collect();
+        if chosen.len() < max_symbols {
+            for sym in &all_syms {
+                if !sym.is_public {
+                    chosen.push(sym);
+                    if chosen.len() >= max_symbols {
+                        break;
+                    }
+                }
+            }
+            chosen.sort_by_key(|s| s.start_line);
         }
-        pubs.into_iter().take(max_symbols).collect()
+        chosen
     } else {
         let mut out = Vec::new();
         for wanted in &spec.symbols {

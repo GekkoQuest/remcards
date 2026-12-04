@@ -1,5 +1,6 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,6 +11,7 @@ use thiserror::Error;
 use crate::deck::estimate_tokens;
 
 pub const DEFAULT_DISTILL_BUDGET: usize = 250;
+pub const DEFAULT_SEARCH_DISTILL_BUDGET: usize = 1200;
 
 #[derive(Debug, Error)]
 pub enum DistillError {
@@ -29,6 +31,7 @@ pub enum DistillFamily {
     Pytest,
     Go,
     Git,
+    Search,
     Generic,
 }
 
@@ -40,6 +43,7 @@ impl DistillFamily {
             Self::Pytest => "pytest",
             Self::Go => "go",
             Self::Git => "git",
+            Self::Search => "search",
             Self::Generic => "generic",
         }
     }
@@ -64,9 +68,41 @@ pub fn strip_ansi(input: &str) -> String {
     re.replace_all(input, "").into_owned()
 }
 
+pub fn is_search_or_list_command(cmd: &str) -> bool {
+    let low = cmd.trim_start().to_ascii_lowercase();
+    low.starts_with("git grep")
+        || low.contains(" git grep")
+        || low.starts_with("git ls-files")
+        || low.contains(" git ls-files")
+        || (low.starts_with("git ") && (low.contains(" grep ") || low.contains(" ls-files")))
+        || low.starts_with("rg ")
+        || low.starts_with("grep ")
+        || low.starts_with("findstr ")
+        || low.starts_with("select-string ")
+        || low.starts_with("fd ")
+        || low.starts_with("ls ")
+        || low == "ls"
+        || low.starts_with("dir ")
+        || low == "dir"
+        || low.starts_with("get-childitem ")
+}
+
+fn is_grep_command(cmd: &str) -> bool {
+    let low = cmd.trim_start().to_ascii_lowercase();
+    low.starts_with("git grep")
+        || low.contains(" git grep")
+        || (low.starts_with("git ") && low.contains(" grep "))
+        || low.starts_with("rg ")
+        || low.starts_with("grep ")
+        || low.starts_with("findstr ")
+        || low.starts_with("select-string ")
+}
+
 pub fn detect_family(cmd: &str, combined_clean: &str) -> DistillFamily {
     let low_cmd = cmd.to_ascii_lowercase();
-    if low_cmd.contains("cargo") || combined_clean.contains("test result: ") {
+    if is_search_or_list_command(cmd) {
+        DistillFamily::Search
+    } else if low_cmd.contains("cargo") || combined_clean.contains("test result: ") {
         DistillFamily::Cargo
     } else if low_cmd.contains("pytest")
         || low_cmd.contains("ruff")
@@ -105,18 +141,23 @@ pub fn run_and_distill(
     log_dir: Option<&Path>,
     budget_tokens: usize,
 ) -> Result<DistilledOutput, DistillError> {
-    let output = if cfg!(windows) {
+    #[cfg(windows)]
+    let output = {
+        use std::os::windows::process::CommandExt;
+        // `/S /C "..."` strips only the outer quote pair so inner quotes, `&&`, and `\|`
+        // survive intact instead of being escaped as `\"` by MSVCRT arg quoting.
         Command::new("cmd")
-            .args(["/C", cmd])
+            .raw_arg(format!("/S /C \"{cmd}\""))
             .current_dir(cwd)
             .output()
-    } else {
-        Command::new("sh")
-            .args(["-c", cmd])
-            .current_dir(cwd)
-            .output()
-    }
-    .map_err(|source| DistillError::Spawn {
+    };
+    #[cfg(not(windows))]
+    let output = Command::new("sh")
+        .args(["-c", cmd])
+        .current_dir(cwd)
+        .output();
+
+    let output = output.map_err(|source| DistillError::Spawn {
         cmd: cmd.to_string(),
         source,
     })?;
@@ -176,19 +217,39 @@ pub fn distill_output(
     let clean = strip_ansi(&combined_raw);
     let raw_tokens = estimate_tokens(&combined_raw);
     let family = detect_family(cmd, &clean);
+    let effective_budget =
+        if family == DistillFamily::Search && budget_tokens == DEFAULT_DISTILL_BUDGET {
+            DEFAULT_SEARCH_DISTILL_BUDGET
+        } else {
+            budget_tokens
+        };
+    let grep_no_matches = family == DistillFamily::Search
+        && is_grep_command(cmd)
+        && exit_code == 1
+        && clean.trim().is_empty()
+        && stderr.trim().is_empty();
 
+    let mut search_truncated = false;
     let (mut kept_lines, first_error) = match family {
         DistillFamily::Cargo => distill_cargo(&clean, exit_code),
         DistillFamily::JsTs => distill_jsts(&clean, exit_code),
         DistillFamily::Pytest => distill_pytest(&clean, exit_code),
         DistillFamily::Go => distill_go(&clean, exit_code),
-        DistillFamily::Git => distill_git(&clean, budget_tokens),
+        DistillFamily::Git => distill_git(&clean, effective_budget),
+        DistillFamily::Search => {
+            let (lines, err, did_truncate) =
+                distill_search(cmd, &clean, exit_code, stderr, effective_budget);
+            search_truncated = did_truncate;
+            (lines, err)
+        }
         DistillFamily::Generic => distill_generic(&clean, exit_code),
     };
 
     if kept_lines.is_empty() {
         if exit_code == 0 {
             kept_lines.push("OK (exit 0)".to_string());
+        } else if grep_no_matches {
+            kept_lines.push("No matches found (exit 1).".to_string());
         } else {
             kept_lines.push(format!("FAILED (exit {exit_code}) with no captured output"));
         }
@@ -197,17 +258,19 @@ pub fn distill_output(
     let raw_line_count = clean.lines().count();
     let header = if exit_code == 0 {
         format!("[rem_run OK | {} | exit 0]", family.as_str())
+    } else if grep_no_matches {
+        format!("[rem_run OK | {} | exit 1 (0 matches)]", family.as_str())
     } else {
         format!("[rem_run FAIL | {} | exit {}]", family.as_str(), exit_code)
     };
 
     let mut result_lines = vec![header];
     let mut used = estimate_tokens(&result_lines[0]);
-    let mut truncated = false;
+    let mut truncated = search_truncated;
 
     for line in kept_lines {
         let cost = estimate_tokens(&line);
-        if used + cost > budget_tokens {
+        if used + cost > effective_budget {
             truncated = true;
             break;
         }
@@ -216,7 +279,7 @@ pub fn distill_output(
     }
 
     let raw_log_str = raw_log_path.map(|p| p.display().to_string());
-    if truncated || (exit_code != 0 && raw_tokens > budget_tokens) {
+    if truncated || (exit_code != 0 && !grep_no_matches && raw_tokens > effective_budget) {
         if let Some(p) = &raw_log_str {
             result_lines.push(format!("[full log: {p} ({raw_line_count} lines)]"));
         } else if truncated {
@@ -543,6 +606,92 @@ fn distill_git(clean: &str, budget_tokens: usize) -> (Vec<String>, Option<String
     (out, None)
 }
 
+fn distill_search(
+    cmd: &str,
+    clean: &str,
+    exit_code: i32,
+    stderr: &str,
+    effective_budget: usize,
+) -> (Vec<String>, Option<String>, bool) {
+    if exit_code == 1 && is_grep_command(cmd) && clean.trim().is_empty() && stderr.trim().is_empty()
+    {
+        return (vec!["No matches found (exit 1).".to_string()], None, false);
+    }
+    if exit_code != 0 {
+        let (lines, err) = distill_generic(clean, exit_code);
+        return (lines, err, false);
+    }
+
+    let all_lines: Vec<String> = clean
+        .lines()
+        .map(|l| l.trim_end().replace('\t', " "))
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+
+    if all_lines.is_empty() {
+        return (Vec::new(), None, false);
+    }
+
+    // Reserve room for header + optional overflow summary so short/medium searches stay 100% lossless.
+    let header_and_summary_reserve = 55usize;
+    let line_budget = effective_budget.saturating_sub(header_and_summary_reserve);
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    let mut overflow_idx: Option<usize> = None;
+
+    for (idx, line) in all_lines.iter().enumerate() {
+        let cost = estimate_tokens(line);
+        if used + cost > line_budget && !out.is_empty() {
+            overflow_idx = Some(idx);
+            break;
+        }
+        out.push(line.clone());
+        used += cost;
+    }
+
+    let Some(start) = overflow_idx else {
+        return (out, None, false);
+    };
+
+    let remaining = &all_lines[start..];
+    let mut by_bucket: BTreeMap<String, usize> = BTreeMap::new();
+    let grep_mode = is_grep_command(cmd);
+    for line in remaining {
+        let key = if grep_mode {
+            // `path:line:match` -> bucket by path
+            line.split(':').next().unwrap_or(line).trim().to_string()
+        } else {
+            // File listing -> bucket by parent directory
+            match line.rsplit_once(['/', '\\']) {
+                Some((dir, _)) if !dir.is_empty() => format!("{dir}/"),
+                _ => ".".to_string(),
+            }
+        };
+        *by_bucket.entry(key).or_insert(0) += 1;
+    }
+    let mut sorted: Vec<(String, usize)> = by_bucket.into_iter().collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let top_summary: Vec<String> = sorted
+        .iter()
+        .take(5)
+        .map(|(k, c)| format!("{k} ({c})"))
+        .collect();
+    let more_buckets = sorted.len().saturating_sub(5);
+    let extra = if more_buckets > 0 {
+        format!(", +{more_buckets} more")
+    } else {
+        String::new()
+    };
+    let unit = if grep_mode { "matches" } else { "entries" };
+    out.push(format!(
+        "... ({} more {unit}: {}{extra})",
+        remaining.len(),
+        top_summary.join(", ")
+    ));
+    (out, None, true)
+}
+
 fn distill_generic(clean: &str, exit_code: i32) -> (Vec<String>, Option<String>) {
     // Collapse consecutive duplicate lines
     let mut collapsed: Vec<String> = Vec::new();
@@ -642,6 +791,100 @@ mod tests {
             "expected >=80% reduction, got raw={} distilled={}",
             d.raw_tokens,
             d.distilled_tokens
+        );
+    }
+
+    #[test]
+    fn search_and_list_commands_keep_medium_results_lossless_without_elision() {
+        let mut raw = String::new();
+        for i in 1..=32 {
+            raw.push_str(&format!(
+                "DboServer/Server/QueryServer/File_{i}.cpp:{i}: CQueryServerGuard guard;\n"
+            ));
+        }
+        let d = distill_output(
+            "git grep -n \"CQueryServerGuard\" DboServer/Server/QueryServer",
+            0,
+            &raw,
+            "",
+            DEFAULT_DISTILL_BUDGET,
+            None,
+        );
+        assert_eq!(d.family, DistillFamily::Search);
+        assert!(
+            !d.distilled.contains("lines elided"),
+            "search output must not head/tail elide: {}",
+            d.distilled
+        );
+        assert!(d.distilled.contains("File_1.cpp:1:"));
+        assert!(d.distilled.contains("File_16.cpp:16:"));
+        assert!(d.distilled.contains("File_32.cpp:32:"));
+    }
+
+    #[test]
+    fn search_overflow_summarizes_remaining_files_cleanly() {
+        let mut raw = String::new();
+        for i in 1..=140 {
+            let bucket = if i <= 90 {
+                "src/hot.cpp"
+            } else {
+                "src/other.cpp"
+            };
+            raw.push_str(&format!(
+                "{bucket}:{i}: void handle_item_{i}(int x, int y);\n"
+            ));
+        }
+        let d = distill_output(
+            "git grep -n \"handle_item\" src",
+            0,
+            &raw,
+            "",
+            DEFAULT_DISTILL_BUDGET,
+            None,
+        );
+        assert_eq!(d.family, DistillFamily::Search);
+        assert!(
+            d.distilled.contains("more matches:"),
+            "expected grouped overflow summary, got:\n{}",
+            d.distilled
+        );
+        assert!(d.distilled.contains("src/other.cpp"));
+    }
+
+    #[test]
+    fn grep_zero_matches_is_clearly_reported_as_no_matches() {
+        let d = distill_output(
+            "git grep -n \"DefinitelyMissingSymbol\"",
+            1,
+            "",
+            "",
+            DEFAULT_DISTILL_BUDGET,
+            None,
+        );
+        assert_eq!(d.family, DistillFamily::Search);
+        assert!(d.distilled.contains("0 matches"));
+        assert!(d.distilled.contains("No matches found"));
+    }
+
+    #[test]
+    fn run_and_distill_preserves_inner_quotes_on_shell_commands() {
+        let cwd = std::env::current_dir().unwrap();
+        let d = run_and_distill(
+            "git grep -n \"DEFAULT_SEARCH_DISTILL_BUDGET\" src/distill/mod.rs",
+            &cwd,
+            None,
+            DEFAULT_DISTILL_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(
+            d.exit_code, 0,
+            "quoted git grep must succeed; got: {}",
+            d.distilled
+        );
+        assert!(
+            d.distilled.contains("DEFAULT_SEARCH_DISTILL_BUDGET"),
+            "expected grep match in output: {}",
+            d.distilled
         );
     }
 }

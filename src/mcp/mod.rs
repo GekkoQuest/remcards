@@ -202,7 +202,7 @@ pub fn exec_rem_recall(args: &Value, cwd: &Path) -> (String, bool) {
         && (raw_p.contains("::") || raw_p.contains("+callers"))
         && let Ok(spec) = parse_slice(raw_p, 1)
     {
-        let hydrated = hydrate_slice(&spec, &repo_root, 12);
+        let hydrated = hydrate_slice(&spec, &repo_root, 20);
         append_metric(
             &repo_root,
             &MetricEvent::Recall {
@@ -288,7 +288,7 @@ pub fn exec_rem_recall(args: &Value, cwd: &Path) -> (String, bool) {
             symbols: symbols_arg,
             include_callers,
         };
-        let hydrated = hydrate_slice(&spec, &repo_root, 12);
+        let hydrated = hydrate_slice(&spec, &repo_root, 20);
         append_metric(
             &repo_root,
             &MetricEvent::Recall {
@@ -301,9 +301,12 @@ pub fn exec_rem_recall(args: &Value, cwd: &Path) -> (String, bool) {
         return (hydrated.rendered, false);
     }
 
+    let bare_path_lookup =
+        path_arg.is_some() && query_str.is_none() && cmd_str.is_none() && err_str.is_none();
+
     let rq = RouteQuery {
         prompt: query_str.clone(),
-        paths: path_arg.into_iter().collect(),
+        paths: path_arg.iter().cloned().collect(),
         commands: cmd_str.into_iter().collect(),
         errors: err_str.into_iter().collect(),
         turn_budget: budget,
@@ -314,21 +317,96 @@ pub fn exec_rem_recall(args: &Value, cwd: &Path) -> (String, bool) {
     };
 
     let res = route_deck(&loaded.merged, &repo_root, &rq);
+    let mut payload = res.rendered_payload;
+    let mut returned_cards = res.selected.len() + usize::from(res.cold_map.is_some());
+
+    // Bare existing file lookup (or file-scoped recall with no matching deck cards):
+    // always project live structural symbol ranges instead of returning "No matching cards."
+    if let Some(p) = &path_arg {
+        let abs = repo_root.join(p);
+        if abs.is_file() && (bare_path_lookup || payload.is_empty()) {
+            let spec = SliceSpec {
+                path: p.clone(),
+                symbols: symbols_arg,
+                include_callers,
+            };
+            let hydrated = hydrate_slice(&spec, &repo_root, 20);
+            if !hydrated.rendered.is_empty() {
+                if payload.is_empty() {
+                    payload = hydrated.rendered;
+                    returned_cards = 1;
+                } else if !payload.contains(&format!("@ {p}")) {
+                    payload.push_str("\n\n");
+                    payload.push_str(&hydrated.rendered);
+                    returned_cards += 1;
+                }
+            }
+        } else if abs.is_dir()
+            && payload.is_empty()
+            && let Some(dir_map) = render_compact_dir_map(&repo_root, p, 24)
+        {
+            payload = dir_map;
+            returned_cards = 1;
+        }
+    }
+
+    let final_tokens = estimate_tokens(&payload);
     append_metric(
         &repo_root,
         &MetricEvent::Recall {
             ts: now_unix_secs(),
-            query: query_str.unwrap_or_else(|| "structured".to_string()),
-            returned_cards: res.selected.len() + usize::from(res.cold_map.is_some()),
-            tokens: res.total_tokens,
+            query: query_str
+                .or_else(|| path_arg.map(|p| format!("path:{p}")))
+                .unwrap_or_else(|| "structured".to_string()),
+            returned_cards,
+            tokens: final_tokens,
         },
     );
 
-    if res.rendered_payload.is_empty() {
+    if payload.is_empty() {
         ("No matching cards.".to_string(), false)
     } else {
-        (res.rendered_payload, false)
+        (payload, false)
     }
+}
+
+fn render_compact_dir_map(repo_root: &Path, rel_dir: &str, max_entries: usize) -> Option<String> {
+    let abs = repo_root.join(rel_dir);
+    let entries = std::fs::read_dir(&abs).ok()?;
+    let mut files: Vec<String> = Vec::new();
+    let mut dirs: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if matches!(
+            name.as_str(),
+            ".git" | "node_modules" | "target" | "build" | "__pycache__" | ".venv" | "dist"
+        ) {
+            continue;
+        }
+        if entry.path().is_dir() {
+            dirs.push(format!("{name}/"));
+        } else {
+            files.push(name);
+        }
+    }
+    dirs.sort();
+    files.sort();
+    let mut all = dirs;
+    all.extend(files);
+    if all.is_empty() {
+        return None;
+    }
+    let total = all.len();
+    let mut out = format!("[rem:dir-map]\n@ {}/\n", rel_dir.trim_end_matches('/'));
+    for item in all.iter().take(max_entries) {
+        out.push_str("  ");
+        out.push_str(item);
+        out.push('\n');
+    }
+    if total > max_entries {
+        out.push_str(&format!("  ... (+{} more entries)\n", total - max_entries));
+    }
+    Some(out.trim_end().to_string())
 }
 
 pub fn exec_rem_save(args: &Value, cwd: &Path) -> (String, bool) {
@@ -570,13 +648,16 @@ pub fn exec_rem_run(args: &Value, cwd: &Path) -> (String, bool) {
                 },
             );
             let mut ws = WorkingSet::load(&repo_root);
-            if res.exit_code != 0 {
+            let is_zero_match_search = res.family == crate::distill::DistillFamily::Search
+                && res.exit_code == 1
+                && res.first_error.is_none();
+            if res.exit_code != 0 && !is_zero_match_search {
                 let err_line = res
                     .first_error
                     .clone()
                     .unwrap_or_else(|| format!("exit {}", res.exit_code));
                 ws.last_failure = Some(format!("`{cmd}` -> {err_line}"));
-            } else {
+            } else if res.exit_code == 0 {
                 ws.last_failure = None;
             }
             ws.save(&repo_root);
@@ -643,5 +724,67 @@ mod tests {
         unsafe {
             std::env::remove_var("REMCARDS_HOME");
         }
+    }
+
+    #[test]
+    fn rem_recall_bare_existing_file_returns_live_slice_on_zero_card_repo() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(
+            repo.join("src/launcher.cpp"),
+            "struct UiFile { const char* path; };\n\
+             const UiFile kUiFiles[] = { {\"index.html\"} };\n\
+             void SaveSessionToken(const std::string& token)\n\
+             {\n\
+                 return;\n\
+             }\n",
+        )
+        .unwrap();
+
+        let (out, is_err) = exec_rem_recall(&json!({"path": "src/launcher.cpp"}), repo);
+        assert!(!is_err);
+        assert!(
+            out.contains("@ src/launcher.cpp"),
+            "expected live slice for bare path, got: {out}"
+        );
+        assert!(
+            out.contains("kUiFiles"),
+            "expected kUiFiles in slice: {out}"
+        );
+        assert!(
+            out.contains("SaveSessionToken"),
+            "expected SaveSessionToken in slice: {out}"
+        );
+    }
+
+    #[test]
+    fn rem_recall_bare_existing_file_merges_with_matching_deck_card() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::write(
+            repo.join(".remcards.deck"),
+            "@card auth-rules [subsystem]\nwhen: paths=\"src/**\"\n---\n! Always validate expiry.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("src/auth.rs"),
+            "pub fn verify_token(tok: &str) -> bool {\n    !tok.is_empty()\n}\n",
+        )
+        .unwrap();
+
+        let (out, is_err) = exec_rem_recall(&json!({"path": "src/auth.rs"}), repo);
+        assert!(!is_err);
+        assert!(
+            out.contains("Always validate expiry"),
+            "missing card: {out}"
+        );
+        assert!(
+            out.contains("@ src/auth.rs") && out.contains("verify_token"),
+            "missing live slice: {out}"
+        );
     }
 }
