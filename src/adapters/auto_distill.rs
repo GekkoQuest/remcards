@@ -98,6 +98,18 @@ pub fn should_auto_distill_command(cmd: &str, shell: TargetShell) -> bool {
             return false;
         }
     }
+    // Skip already-compact git flags (`git log --oneline`, `git status -s`, `git diff --stat`)
+    // so we never truncate concise listings and force a follow-up raw log read!
+    if low.starts_with("git ")
+        && low.split_whitespace().any(|t| {
+            matches!(
+                t,
+                "--oneline" | "--short" | "-s" | "--porcelain" | "--name-only" | "--name-status"
+            )
+        })
+    {
+        return false;
+    }
 
     // Strict allowlist of high-noise, non-interactive build/test/lint/git/search commands
     const PREFIXES: &[&str] = &[
@@ -306,6 +318,22 @@ mod tests {
             wrap_antigravity_command_for_distill(
                 "run_command",
                 &json!({"CommandLine": "cargo test", "IsDaemon": true})
+            )
+            .is_none()
+        );
+
+        // Already-compact git listings must NOT be wrapped/elided
+        assert!(
+            wrap_antigravity_command_for_distill(
+                "run_command",
+                &json!({"CommandLine": "git log -n 80 --oneline"})
+            )
+            .is_none()
+        );
+        assert!(
+            wrap_antigravity_command_for_distill(
+                "run_command",
+                &json!({"CommandLine": "git status -s"})
             )
             .is_none()
         );

@@ -319,14 +319,14 @@ impl HarnessAdapter for AntigravityAdapter {
         )
         .map_err(|e| e.to_string())?;
 
-        // Crisp ~85-token operational rule covering live maps, rem_recall, rem_run, and subagent delegation
+        // Crisp ~75-token token-disciplined operational rule
         let agents_md_path = rules_dir.join("AGENTS.md");
         let agents_md = "\
 # remcards
 - `[rem:...]` blocks give live code coordinates (`@` line ranges/callers), repo invariants (`!`), and traps (`X`). Jump directly to cited lines instead of full-file scans.
-- Before reading unfamiliar files >200 lines or scanning directories, call `rem_recall` (`path: \"<file-or-dir>\"` or `path: \"<file> :: <sym> +callers\"`) for exact symbol line ranges.
-- Use `rem_run` for test/build/lint/grep commands to get compressed output; use `rem_save` only for non-obvious invariants or traps.
-- Subagents: Antigravity's `research` subagent has no MCP tools; prefer `self` when subagents need `rem_recall`/`rem_run`, or cite exact target file paths in the brief so `remcards` pre-hydrates `@` coordinates.
+- Use `rem_recall` (`path: \"<file> :: <sym> +callers\"` or `path: \"<file>\"`) ONLY for targeted symbol/caller lookups in large (>500L) files — do NOT batch `rem_recall` across dozens of files or use it for directory listings.
+- Use `rem_run` for noisy test/build/lint commands; use `rem_save` only for non-obvious repo invariants or traps.
+- Subagents: cite exact target file paths in subagent briefs so `remcards` pre-hydrates `@` coordinates automatically (keep lightweight `research` subagents instead of switching to heavier `self`).
 ";
         fs::write(&agents_md_path, agents_md).map_err(|e| e.to_string())?;
 

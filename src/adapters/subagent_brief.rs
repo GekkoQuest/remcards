@@ -5,7 +5,7 @@ use std::path::Path;
 
 use crate::deck::{estimate_tokens, find_repo_root, load_merged_deck, normalize_rel_path};
 use crate::hydrate::callers::is_searchable_source;
-use crate::hydrate::{ColdMapMode, SymbolSpan, extract_code_tokens, extract_symbols};
+use crate::hydrate::{ColdMapMode, SymbolKind, SymbolSpan, extract_code_tokens, extract_symbols};
 use crate::router::{RouteQuery, route_deck};
 
 pub const SUBAGENT_BRIEF_BUDGET: usize = 350;
@@ -170,14 +170,21 @@ pub fn build_subagent_brief(cwd: &Path, tool_name: &str, args: &Value) -> Option
 }
 
 /// Extracts existing relative repository file paths explicitly mentioned in a prompt
-/// (handling both Windows/Unix absolute workspace paths and repo-relative paths).
+/// (handling Windows 8.3/verbatim paths, macOS `/var`->`/private/var` symlinks, and repo-relative paths).
 pub fn extract_existing_repo_files(prompt: &str, repo_root: &Path) -> Vec<String> {
-    let root_norm = repo_root
-        .to_string_lossy()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_string();
+    let norm_abs = |p: &Path| -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        s.strip_prefix("//?/")
+            .or_else(|| s.strip_prefix("\\\\?\\"))
+            .unwrap_or(&s)
+            .trim_end_matches('/')
+            .to_string()
+    };
+    let root_canon = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+    let root_norm = norm_abs(&root_canon);
     let root_low = root_norm.to_ascii_lowercase();
+    let raw_root_norm = norm_abs(repo_root);
+    let raw_root_low = raw_root_norm.to_ascii_lowercase();
 
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -197,15 +204,23 @@ pub fn extract_existing_repo_files(prompt: &str, repo_root: &Path) -> Vec<String
             continue;
         }
 
-        let cand_low = candidate.to_ascii_lowercase();
-        let rel = if cand_low.starts_with(&format!("{root_low}/")) {
-            normalize_rel_path(&candidate[root_norm.len() + 1..])
-        } else if !candidate.starts_with('/')
-            && !(candidate.len() >= 2 && candidate.as_bytes()[1] == b':')
-        {
-            normalize_rel_path(candidate)
+        let is_abs =
+            candidate.starts_with('/') || (candidate.len() >= 2 && candidate.as_bytes()[1] == b':');
+        let rel = if is_abs {
+            let cand_path = Path::new(candidate);
+            let cand_norm = fs::canonicalize(cand_path)
+                .map(|c| norm_abs(&c))
+                .unwrap_or_else(|_| candidate.to_string());
+            let cand_low = cand_norm.to_ascii_lowercase();
+            if cand_low.starts_with(&format!("{root_low}/")) {
+                normalize_rel_path(&cand_norm[root_norm.len() + 1..])
+            } else if cand_low.starts_with(&format!("{raw_root_low}/")) {
+                normalize_rel_path(&cand_norm[raw_root_norm.len() + 1..])
+            } else {
+                continue;
+            }
         } else {
-            continue;
+            normalize_rel_path(candidate)
         };
 
         if rel.is_empty() || rel.contains("..") {
@@ -256,9 +271,21 @@ fn pick_subagent_symbols<'a>(
         }
     }
 
-    // 2. Fill remaining slots with public symbols, then top-level definitions
+    // 2. Fill remaining slots with public functions/methods/classes/structs first (skipping stray consts)
+    let is_structural =
+        |s: &&SymbolSpan| !matches!(s.kind, SymbolKind::Const | SymbolKind::Section);
     if picked.len() < limit {
-        for sym in all_syms.iter().filter(|s| s.is_public) {
+        for sym in all_syms.iter().filter(|s| s.is_public && is_structural(s)) {
+            if seen_lines.insert(sym.start_line) {
+                picked.push(sym);
+                if picked.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    if picked.len() < limit {
+        for sym in all_syms.iter().filter(is_structural) {
             if seen_lines.insert(sym.start_line) {
                 picked.push(sym);
                 if picked.len() >= limit {

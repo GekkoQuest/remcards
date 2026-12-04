@@ -13,11 +13,11 @@ use std::path::{Path, PathBuf};
 
 use crate::anchor::{compute_content_hash, verify_card_anchors};
 use crate::deck::{
-    ALWAYS_SESSION_START_CAP, DeckTier, GuardAction, GuardMatcher, SliceSpec, estimate_tokens,
-    find_repo_root, load_merged_deck, write_deck_atomic,
+    ALWAYS_SESSION_START_CAP, DeckTier, GuardAction, GuardMatcher, estimate_tokens, find_repo_root,
+    load_merged_deck, write_deck_atomic,
 };
 use crate::hydrate::callers::is_searchable_source;
-use crate::hydrate::{hydrate_card_slices, hydrate_slice};
+use crate::hydrate::{SymbolKind, extract_symbols, hydrate_card_slices};
 use crate::router::{
     RouteQuery, route_deck,
     scorer::{normalize_workspace_path, render_card_capsule},
@@ -325,11 +325,16 @@ fn handle_session_start(conversation_id: &str, cwd: &Path) -> HookOutcome {
         }
     }
 
-    // Resume Working-Set Card if an active recent in-flight session left dirty/failing state
+    // Resume Working-Set Card only for genuine command/build failures or disproved dead-ends
+    // (never stale read_file "file does not exist" misses from prior sessions).
     let mut ws = WorkingSet::load(&repo_root);
     ws.refresh_git_dirty(&repo_root);
+    let has_real_failure = ws
+        .last_failure
+        .as_deref()
+        .is_some_and(|f| !f.to_ascii_lowercase().contains("file does not exist"));
     if ws.is_fresh_for_resume(12 * 3600)
-        && (ws.last_failure.is_some() || !ws.disproved.is_empty())
+        && (has_real_failure || !ws.disproved.is_empty())
         && let Some(capsule) = ws.render_capsule("resumed")
     {
         let t = estimate_tokens(&capsule);
@@ -611,7 +616,29 @@ fn handle_pre_tool_use(
         }
     }
 
-    // 2. Track read ledger for redundant-read detection + 1-time large-file (>400L) auto-outline assist
+    // 2. Track read ledger + suppress double-outlining files already sliced via rem_recall.
+    // Queue a 1-time compact symbol outline ONLY on unranged full reads of very large (>600L) files.
+    if tool_name.eq_ignore_ascii_case("call_mcp_tool")
+        && args
+            .get("ToolName")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| t.trim_matches('"') == "rem_recall")
+        && let Some(recalled_path) = args
+            .get("Arguments")
+            .and_then(|v| v.get("path"))
+            .and_then(|v| v.as_str())
+    {
+        let base_p = recalled_path
+            .split("::")
+            .next()
+            .unwrap_or(recalled_path)
+            .replace("+callers", "");
+        let norm = normalize_workspace_path(base_p.trim(), &repo_root);
+        if !norm.is_empty() {
+            session.outlined_files.insert(norm);
+        }
+    }
+
     let is_internal_state = rel_path
         .as_deref()
         .is_some_and(|p| p.contains("/.remcards/state/") || p.starts_with(".remcards/state/"));
@@ -623,10 +650,11 @@ fn handle_pre_tool_use(
         if let Ok(content) = fs::read_to_string(&full) {
             let fhash = compute_content_hash(&content);
             let total_lines = content.lines().count();
-            let start =
-                extract_usize_arg(args, &["StartLine", "start_line", "offset"]).unwrap_or(1);
-            let end = extract_usize_arg(args, &["EndLine", "end_line", "limit"])
-                .unwrap_or_else(|| total_lines.max(1));
+            let start_arg = extract_usize_arg(args, &["StartLine", "start_line", "offset"]);
+            let end_arg = extract_usize_arg(args, &["EndLine", "end_line", "limit"]);
+            let has_explicit_range = start_arg.is_some() || end_arg.is_some();
+            let start = start_arg.unwrap_or(1);
+            let end = end_arg.unwrap_or_else(|| total_lines.max(1));
             if session.record_read(rp, &fhash, (start, end)) {
                 append_metric(
                     &repo_root,
@@ -637,30 +665,34 @@ fn handle_pre_tool_use(
                 );
             }
 
-            // Queue a 1-time compact symbol outline when touching an unfamiliar large source file (>400 lines)
-            if total_lines > 400
+            // Queue a 1-time compact symbol outline ONLY on unranged reads of very large (>600L) source files
+            // (never spam ranged StartLine/EndLine reads or files already recalled via rem_recall).
+            if !has_explicit_range
+                && total_lines > 600
                 && is_searchable_source(&full)
                 && !session.outlined_files.contains(rp)
             {
-                let hydrated = hydrate_slice(
-                    &SliceSpec {
-                        path: rp.clone(),
-                        symbols: Vec::new(),
-                        include_callers: false,
-                    },
-                    &repo_root,
-                    16,
-                );
-                if !hydrated.missing && !hydrated.rendered.contains("(no top-level symbols parsed)")
-                {
-                    let mut note_lines = vec![format!("[rem:file-outline | {total_lines}L]")];
-                    let mut used = estimate_tokens(&note_lines[0]);
-                    for line in hydrated.rendered.lines() {
-                        let c = estimate_tokens(line);
+                let all_syms = extract_symbols(&full, &content);
+                // Filter out stray `const` globals and module/section decls — show actual functions/types
+                let structural: Vec<_> = all_syms
+                    .iter()
+                    .filter(|s| !matches!(s.kind, SymbolKind::Const | SymbolKind::Section))
+                    .collect();
+                if !structural.is_empty() {
+                    let mut note_lines = vec![
+                        format!("[rem:file-outline | {total_lines}L]"),
+                        format!("@ {rp}"),
+                    ];
+                    let mut used =
+                        estimate_tokens(&note_lines[0]) + estimate_tokens(&note_lines[1]);
+                    for sym in structural.into_iter().take(16) {
+                        let line =
+                            format!("  L{}-{} {}", sym.start_line, sym.end_line, sym.signature);
+                        let c = estimate_tokens(&line);
                         if used + c > 160 {
                             break;
                         }
-                        note_lines.push(line.to_string());
+                        note_lines.push(line);
                         used += c;
                     }
                     if note_lines.len() > 2 {
@@ -717,19 +749,23 @@ fn handle_post_tool_use(
             &mut session.pending_signals.errors,
             err_text.chars().take(300).collect(),
         );
-        let mut ws = WorkingSet::load(&repo_root);
-        ws.last_failure = Some(format!(
-            "`{}` -> {}",
-            target.chars().take(60).collect::<String>(),
-            err_text
-                .lines()
-                .next()
-                .unwrap_or(err_text)
-                .chars()
-                .take(100)
-                .collect::<String>()
-        ));
-        ws.save(&repo_root);
+        // Persist WorkingSet.last_failure ONLY for shell/build/test command failures,
+        // never exploratory read_file "file does not exist" errors.
+        if cmd.is_some() {
+            let mut ws = WorkingSet::load(&repo_root);
+            ws.last_failure = Some(format!(
+                "`{}` -> {}",
+                target.chars().take(60).collect::<String>(),
+                err_text
+                    .lines()
+                    .next()
+                    .unwrap_or(err_text)
+                    .chars()
+                    .take(100)
+                    .collect::<String>()
+            ));
+            ws.save(&repo_root);
+        }
     } else {
         // Tool succeeded — check for deterministic friction resolution (failed cmd -> fixed cmd)
         if let Some(ok_cmd) = &cmd {
@@ -871,56 +907,74 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn large_file_read_queues_one_time_outline_on_next_pre_invocation() {
+    fn large_file_read_queues_one_time_outline_only_on_unranged_reads() {
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path();
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::create_dir_all(repo.join("src")).unwrap();
 
         let mut big = String::new();
-        for i in 0..420 {
+        big.push_str("pub const NOISE_CONST: f32 = 1.0;\n");
+        for i in 0..620 {
             big.push_str(&format!("// filler line {i}\n"));
         }
         big.push_str("pub fn render_frame(dt: f32) -> bool {\n    dt > 0.0\n}\n");
         let file = repo.join("src/pipeline.rs");
         fs::write(&file, big).unwrap();
 
-        let conv = "test-large-outline";
+        let conv = "test-large-outline-v2";
+        // 1. Targeted ranged read must NOT spam a file-outline hook!
         let _ = execute_hook_event(&HookEvent::PreToolUse {
             conversation_id: conv.into(),
             cwd: repo.to_path_buf(),
             tool_name: "read_file".into(),
             args: json!({"Path": file.to_string_lossy(), "StartLine": 1, "EndLine": 100}),
         });
-
-        let out1 = execute_hook_event(&HookEvent::PreInvocation {
+        let ranged_out = execute_hook_event(&HookEvent::PreInvocation {
             conversation_id: conv.into(),
             cwd: repo.to_path_buf(),
             last_user_input: String::new(),
             invocation_num: 2,
             initial_num_steps: 3,
         });
-        match out1 {
-            HookOutcome::InjectSystemMessage(msg) => {
-                assert!(msg.contains("[rem:file-outline |"), "got: {msg}");
-                assert!(msg.contains("render_frame"), "got: {msg}");
-            }
-            other => panic!("expected InjectSystemMessage outline, got {other:?}"),
-        }
+        assert_eq!(ranged_out, HookOutcome::NoOp);
 
-        // Second read of the same file in the same session must NOT re-queue the outline
+        // 2. Unranged full read of >600L file queues a 1-time structural outline (skipping const noise)
         let _ = execute_hook_event(&HookEvent::PreToolUse {
             conversation_id: conv.into(),
             cwd: repo.to_path_buf(),
             tool_name: "read_file".into(),
-            args: json!({"Path": file.to_string_lossy(), "StartLine": 101, "EndLine": 200}),
+            args: json!({"Path": file.to_string_lossy()}),
         });
-        let out2 = execute_hook_event(&HookEvent::PreInvocation {
+        let out1 = execute_hook_event(&HookEvent::PreInvocation {
             conversation_id: conv.into(),
             cwd: repo.to_path_buf(),
             last_user_input: String::new(),
             invocation_num: 3,
             initial_num_steps: 5,
+        });
+        match out1 {
+            HookOutcome::InjectSystemMessage(msg) => {
+                assert!(msg.contains("[rem:file-outline |"), "got: {msg}");
+                assert!(msg.contains("render_frame"), "got: {msg}");
+                assert!(!msg.contains("NOISE_CONST"), "must skip const noise: {msg}");
+            }
+            other => panic!("expected InjectSystemMessage outline, got {other:?}"),
+        }
+
+        // 3. Second unranged read of the same file must NOT repeat the outline
+        let _ = execute_hook_event(&HookEvent::PreToolUse {
+            conversation_id: conv.into(),
+            cwd: repo.to_path_buf(),
+            tool_name: "read_file".into(),
+            args: json!({"Path": file.to_string_lossy()}),
+        });
+        let out2 = execute_hook_event(&HookEvent::PreInvocation {
+            conversation_id: conv.into(),
+            cwd: repo.to_path_buf(),
+            last_user_input: String::new(),
+            invocation_num: 4,
+            initial_num_steps: 7,
         });
         assert_eq!(out2, HookOutcome::NoOp);
     }
