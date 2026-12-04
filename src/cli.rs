@@ -795,10 +795,35 @@ fn cmd_stats(cwd: &Path, as_json: bool) -> Result<(), String> {
         return Ok(());
     }
 
+    let direct_saved = stats.dedup_tokens_saved + stats.distill_tokens_saved;
+    let total_turns = stats.total_injections + stats.zero_match_turns + stats.dedup_skips;
+    let avg_per_turn = if total_turns > 0 {
+        stats.total_tokens_injected as f64 / total_turns as f64
+    } else {
+        0.0
+    };
+    let roi_str = if stats.total_tokens_injected > 0 {
+        format!(
+            "{:.1}x direct ROI",
+            direct_saved as f64 / stats.total_tokens_injected as f64
+        )
+    } else {
+        "n/a".to_string()
+    };
+
     println!(
         "=== remcards local ROI ledger ({}) ===",
         repo_root.display()
     );
+    println!(
+        "  Net direct savings:  {} tokens saved vs. {} injected ({roi_str})",
+        direct_saved, stats.total_tokens_injected
+    );
+    println!(
+        "  Avg hook overhead:   {avg_per_turn:.1} tokens/turn across {total_turns} evaluations ({} zero-token turns)",
+        stats.zero_match_turns
+    );
+    println!("  ---");
     println!(
         "  Injections:          {} ({} tokens total; {} cold-map hits)",
         stats.total_injections, stats.total_tokens_injected, stats.cold_map_injections
@@ -806,10 +831,6 @@ fn cmd_stats(cwd: &Path, as_json: bool) -> Result<(), String> {
     println!(
         "  KV Dedup skips:      {} (~{} tokens saved)",
         stats.dedup_skips, stats.dedup_tokens_saved
-    );
-    println!(
-        "  Zero-match silence:  {} turns (0 tokens wasted)",
-        stats.zero_match_turns
     );
     println!(
         "  Distilled runs:      {} ({} raw -> {} distilled, {} tokens saved)",
