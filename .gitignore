@@ -1,6 +1,7 @@
 /target
 /npm/native
-Cargo.lock
+__pycache__/
+*.pyc
 .remcards.local.deck
 *.pre-remcards.bak
 *.swp

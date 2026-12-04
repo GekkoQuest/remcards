@@ -1,4 +1,6 @@
 use std::path::Path;
+use std::process::Command;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -60,7 +62,7 @@ pub fn extract_symbols(path: &Path, content: &str) -> Vec<SymbolSpan> {
         Lang::TypeScript => extract_ts_js(content),
         Lang::Python => extract_python(content),
         Lang::Go => extract_go(content),
-        Lang::CFamily => extract_c_family(content),
+        Lang::CFamily => extract_c_family_hardened(path, content),
         Lang::Json => extract_json(content),
         Lang::Toml => extract_toml(content),
         Lang::Unknown => Vec::new(),
@@ -256,15 +258,21 @@ fn analyze_braces(
 }
 
 fn find_brace_end(info: &[LineBraceInfo], start_idx: usize) -> usize {
+    find_brace_end_strict(info, start_idx).unwrap_or(info.len())
+}
+
+/// Strict fail-closed variant: returns `None` if an opened brace block never balances before EOF
+/// (e.g. asymmetrical `#ifdef` braces in C/C++), so callers can omit suspect line ranges.
+fn find_brace_end_strict(info: &[LineBraceInfo], start_idx: usize) -> Option<usize> {
     let base_depth = info[start_idx].depth_before;
     let mut saw_open = info[start_idx].opens_brace;
 
     // Single-line definition (e.g. `type Foo = Bar;` or `fn x() {}`)
     if saw_open && info[start_idx].depth_after <= base_depth {
-        return start_idx + 1;
+        return Some(start_idx + 1);
     }
     if !saw_open && info[start_idx].stripped.trim_end().ends_with(';') {
-        return start_idx + 1;
+        return Some(start_idx + 1);
     }
 
     for (idx, item) in info.iter().enumerate().skip(start_idx + 1) {
@@ -272,16 +280,16 @@ fn find_brace_end(info: &[LineBraceInfo], start_idx: usize) -> usize {
             if item.opens_brace || item.depth_after > base_depth {
                 saw_open = true;
                 if item.depth_after <= base_depth {
-                    return idx + 1;
+                    return Some(idx + 1);
                 }
             } else if item.stripped.trim_end().ends_with(';') {
-                return idx + 1;
+                return Some(idx + 1);
             }
         } else if item.depth_after <= base_depth {
-            return idx + 1;
+            return Some(idx + 1);
         }
     }
-    info.len()
+    None
 }
 
 fn collect_signature(lines: &[&str], start_idx: usize, stop_at_brace: bool) -> String {
@@ -769,17 +777,213 @@ fn extract_go(content: &str) -> Vec<SymbolSpan> {
     out
 }
 
-fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
-    let lines: Vec<&str> = content.lines().collect();
-    let info = analyze_braces(&lines, false, false);
+fn extract_c_family_hardened(path: &Path, content: &str) -> Vec<SymbolSpan> {
+    let force_ctags = std::env::var("REMCARDS_CTAGS").ok().as_deref() == Some("1");
+    if force_ctags
+        && path.is_file()
+        && let Some(syms) = try_extract_with_ctags(path, content)
+    {
+        return syms;
+    }
+    let (syms, had_unbalanced) = extract_c_family(content);
+    if had_unbalanced
+        && path.is_file()
+        && let Some(ctags_syms) = try_extract_with_ctags(path, content)
+    {
+        return ctags_syms;
+    }
+    syms
+}
+
+/// Masks C/C++ preprocessor directives (including multi-line `#define ... \` continuations),
+/// dead `#if 0 ... #endif` blocks, and C++11 raw string literals `R"delim(...)delim"` so macros
+/// and raw strings never corrupt brace depth or generate false symbols.
+fn mask_c_preprocessor_and_raw_strings(lines: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut in_directive_cont = false;
+    let mut dead_if_depth: usize = 0; // >0 when inside `#if 0`
+    let mut active_if_depth: usize = 0; // nested `#if` inside dead `#if 0`
+    let mut in_raw_str: Option<String> = None; // closing sequence `)delim"`
+
+    for &line in lines {
+        let mut cur = line.to_string();
+
+        // Handle active multi-line C++11 raw string literal
+        if let Some(closing) = in_raw_str.clone() {
+            if let Some(pos) = cur.find(&closing) {
+                in_raw_str = None;
+                let after = &cur[pos + closing.len()..];
+                cur = format!("\"\"{after}");
+            } else {
+                out.push(String::new());
+                continue;
+            }
+        }
+
+        let trimmed = cur.trim_start();
+        if in_directive_cont {
+            in_directive_cont = trimmed.trim_end().ends_with('\\');
+            out.push(String::new());
+            continue;
+        }
+
+        if let Some(after_hash) = trimmed.strip_prefix('#') {
+            let dir = after_hash.trim_start();
+            if dead_if_depth > 0 {
+                if dir.starts_with("if") {
+                    active_if_depth += 1;
+                } else if dir.starts_with("endif") {
+                    if active_if_depth > 0 {
+                        active_if_depth -= 1;
+                    } else {
+                        dead_if_depth = 0;
+                    }
+                } else if active_if_depth == 0
+                    && (dir.starts_with("else") || dir.starts_with("elif"))
+                {
+                    dead_if_depth = 0;
+                }
+            } else if let Some(rest) = dir.strip_prefix("if")
+                && rest.starts_with(char::is_whitespace)
+                && rest.trim() == "0"
+            {
+                dead_if_depth = 1;
+                active_if_depth = 0;
+            }
+            in_directive_cont = trimmed.trim_end().ends_with('\\');
+            out.push(String::new());
+            continue;
+        }
+
+        if dead_if_depth > 0 {
+            out.push(String::new());
+            continue;
+        }
+
+        // Mask inline or multi-line C++11 raw string literals `R"delim(...)delim"`
+        let masked = mask_cpp_raw_strings_in_line(&cur, &mut in_raw_str);
+        out.push(masked);
+    }
+
+    out
+}
+
+fn mask_cpp_raw_strings_in_line(line: &str, in_raw_str: &mut Option<String>) -> String {
+    if !line.contains("R\"") {
+        return line.to_string();
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'R'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'"'
+            && (i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_'))
+            && let Some(rel_paren) = line[i + 2..].find('(')
+        {
+            let delim = &line[i + 2..i + 2 + rel_paren];
+            if delim.len() <= 16 && !delim.chars().any(char::is_whitespace) {
+                let closing = format!("){delim}\"");
+                let body_start = i + 2 + rel_paren + 1;
+                if let Some(rel_close) = line[body_start..].find(&closing) {
+                    out.push_str("\"\"");
+                    i = body_start + rel_close + closing.len();
+                    continue;
+                } else {
+                    out.push_str("\"\"");
+                    *in_raw_str = Some(closing);
+                    break;
+                }
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+fn strip_inline_cpp_template(s: &str) -> &str {
+    let trimmed = s.trim_start();
+    let Some(after_kw) = trimmed.strip_prefix("template") else {
+        return trimmed;
+    };
+    let rest = after_kw.trim_start();
+    if !rest.starts_with('<') {
+        return trimmed;
+    }
+    let mut depth = 0i32;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return rest[idx + 1..].trim_start();
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
+}
+
+fn extract_c_family(content: &str) -> (Vec<SymbolSpan>, bool) {
+    let raw_lines: Vec<&str> = content.lines().collect();
+    let masked_owned = mask_c_preprocessor_and_raw_strings(&raw_lines);
+    let masked_refs: Vec<&str> = masked_owned.iter().map(String::as_str).collect();
+    let info = analyze_braces(&masked_refs, false, false);
     let mut out = Vec::new();
+    let mut had_unbalanced = info.last().is_some_and(|l| l.depth_after != 0);
     let mut active_scopes: Vec<(String, i32, usize, bool)> = Vec::new(); // (name, body_depth, end_line, is_namespace)
+    let mut pending_template_start: Option<usize> = None;
+    let mut template_angle_depth: i32 = 0;
 
     for (idx, item) in info.iter().enumerate() {
         let line_no = idx + 1;
         active_scopes.retain(|(_, _, end_l, _)| line_no <= *end_l);
 
-        let trimmed = item.stripped.trim();
+        let raw_trimmed = item.stripped.trim();
+        if raw_trimmed.is_empty() {
+            continue;
+        }
+
+        // Track multi-line `template<...>` headers cleanly without misparsing them as functions
+        if template_angle_depth > 0 {
+            for ch in raw_trimmed.chars() {
+                if ch == '<' {
+                    template_angle_depth += 1;
+                } else if ch == '>' {
+                    template_angle_depth -= 1;
+                }
+            }
+            continue;
+        }
+        if raw_trimmed.starts_with("template")
+            && raw_trimmed
+                .as_bytes()
+                .get(8)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'<')
+        {
+            let after_tpl = strip_inline_cpp_template(raw_trimmed);
+            if after_tpl.is_empty() {
+                // Multi-line or standalone `template<...>` header before declaration
+                pending_template_start = Some(line_no);
+                let mut angle = 0i32;
+                for ch in raw_trimmed.chars() {
+                    if ch == '<' {
+                        angle += 1;
+                    } else if ch == '>' {
+                        angle -= 1;
+                    }
+                }
+                template_angle_depth = angle.max(0);
+                continue;
+            }
+            pending_template_start = Some(line_no);
+        }
+
+        let trimmed = strip_inline_cpp_template(raw_trimmed);
         if trimmed.is_empty()
             || trimmed.starts_with('#')
             || trimmed.starts_with("using ")
@@ -788,6 +992,7 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
             || trimmed.starts_with("friend ")
             || matches!(trimmed, "public:" | "private:" | "protected:")
         {
+            pending_template_start = None;
             continue;
         }
 
@@ -801,15 +1006,20 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
             .map(|s| s.0.clone());
         let rel_depth = item.depth_before - ns_depth;
         if rel_depth > 1 {
+            pending_template_start = None;
             continue;
         }
 
-        // Track `namespace` blocks
+        // Track `namespace` blocks (fail-closed if unclosed at EOF)
         if rel_depth == 0
             && (trimmed == "namespace" || trimmed.starts_with("namespace "))
             && !trimmed.ends_with(';')
         {
-            let end_line = find_brace_end(&info, idx);
+            pending_template_start = None;
+            let Some(end_line) = find_brace_end_strict(&info, idx) else {
+                had_unbalanced = true;
+                continue;
+            };
             let ns_name = trimmed
                 .strip_prefix("namespace")
                 .and_then(first_ident)
@@ -817,6 +1027,8 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
             active_scopes.push((ns_name, item.depth_before + 1, end_line, true));
             continue;
         }
+
+        let decl_start_line = pending_template_start.take().unwrap_or(line_no);
 
         // 1. Type declarations: class / struct / interface / enum (skip forward declarations ending with `;`)
         let mut matched_type = false;
@@ -827,7 +1039,6 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
             ("enum ", SymbolKind::Enum),
         ] {
             if let Some(pos) = trimmed.find(kw) {
-                // Ensure `kw` starts at a token boundary
                 let boundary_ok = pos == 0
                     || !trimmed.as_bytes()[pos - 1].is_ascii_alphanumeric()
                         && trimmed.as_bytes()[pos - 1] != b'_';
@@ -836,8 +1047,7 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
                 }
                 let after = trimmed[pos + kw.len()..].trim_start();
                 let after = after.strip_prefix("class ").unwrap_or(after); // `enum class`
-                // Skip variable declarations or forward decls (`struct Foo;`, `const struct Foo x;`)
-                let next_opens_brace = lines
+                let next_opens_brace = masked_refs
                     .get(idx + 1)
                     .is_some_and(|l| l.trim_start().starts_with('{'));
                 let has_body = item.opens_brace || next_opens_brace || trimmed.contains(':');
@@ -845,7 +1055,11 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
                     continue;
                 }
                 if let Some(name) = first_ident(after) {
-                    let end_line = find_brace_end(&info, idx);
+                    let Some(end_line) = find_brace_end_strict(&info, idx) else {
+                        had_unbalanced = true;
+                        matched_type = true;
+                        break;
+                    };
                     let full_name = if let Some(parent) = &enclosing_type {
                         format!("{parent}.{name}")
                     } else {
@@ -854,8 +1068,8 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
                     out.push(SymbolSpan {
                         name: full_name.clone(),
                         kind,
-                        signature: collect_signature(&lines, idx, true),
-                        start_line: line_no,
+                        signature: collect_signature(&raw_lines, idx, true),
+                        start_line: decl_start_line,
                         end_line,
                         is_public: !in_anon_ns,
                     });
@@ -869,7 +1083,7 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
             continue;
         }
 
-        // 2. Top-level / namespace-level `const` / `constexpr` arrays or globals (e.g. `const UiFile kUiFiles[] = {`)
+        // 2. Top-level / namespace-level `const` / `constexpr` arrays or globals
         if rel_depth == 0
             && (trimmed.starts_with("const ")
                 || trimmed.starts_with("constexpr ")
@@ -883,12 +1097,15 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
                 .rfind(|s| !s.is_empty())
                 .and_then(first_ident);
             if let Some(name) = ident {
-                let end_line = find_brace_end(&info, idx);
+                let Some(end_line) = find_brace_end_strict(&info, idx) else {
+                    had_unbalanced = true;
+                    continue;
+                };
                 out.push(SymbolSpan {
                     name,
                     kind: SymbolKind::Const,
-                    signature: collect_signature(&lines, idx, true),
-                    start_line: line_no,
+                    signature: collect_signature(&raw_lines, idx, true),
+                    start_line: decl_start_line,
                     end_line,
                     is_public: !in_anon_ns && !trimmed.starts_with("static "),
                 });
@@ -898,7 +1115,6 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
 
         // 3. Functions, out-of-line C++ methods (`Class::Method(...)`), and in-class methods
         if let Some((fn_name, is_method)) = parse_c_family_callable(trimmed, &enclosing_type) {
-            // Check whether this is a definition (brace on same line or within next 3 lines) OR in-class declaration (`;`)
             let has_def_brace = item.opens_brace
                 || (1..=3).any(|off| {
                     info.get(idx + off).is_some_and(|ni| {
@@ -910,7 +1126,11 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
             let is_top_decl = rel_depth == 0 && trimmed.ends_with(';');
             if has_def_brace || is_header_decl || is_top_decl {
                 let end_line = if has_def_brace {
-                    find_brace_end(&info, idx)
+                    let Some(end) = find_brace_end_strict(&info, idx) else {
+                        had_unbalanced = true;
+                        continue;
+                    };
+                    end
                 } else {
                     line_no
                 };
@@ -921,8 +1141,8 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
                     } else {
                         SymbolKind::Fn
                     },
-                    signature: collect_signature(&lines, idx, true),
-                    start_line: line_no,
+                    signature: collect_signature(&raw_lines, idx, true),
+                    start_line: decl_start_line,
                     end_line,
                     is_public: !in_anon_ns
                         && !trimmed.starts_with("static ")
@@ -931,7 +1151,101 @@ fn extract_c_family(content: &str) -> Vec<SymbolSpan> {
             }
         }
     }
-    out
+    (out, had_unbalanced)
+}
+
+fn universal_ctags_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        Command::new("ctags")
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| {
+                let s = String::from_utf8_lossy(&o.stdout);
+                s.contains("Universal Ctags")
+            })
+    })
+}
+
+/// Optional zero-dependency runtime fallback to Universal Ctags JSON output for complex C/C++
+/// files with asymmetrical `#ifdef` macro braces (or whenever `REMCARDS_CTAGS=1` is set).
+fn try_extract_with_ctags(path: &Path, content: &str) -> Option<Vec<SymbolSpan>> {
+    if !universal_ctags_available() {
+        return None;
+    }
+    let output = Command::new("ctags")
+        .args([
+            "--output-format=json",
+            "--fields=+neSKs",
+            "--c++-kinds=+cdefgmnpstv",
+            "--sort=no",
+            "-f",
+            "-",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut out = Vec::new();
+    for raw in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+            continue;
+        };
+        let Some(name) = v.get("name").and_then(|s| s.as_str()) else {
+            continue;
+        };
+        let Some(start_line) = v.get("line").and_then(|n| n.as_u64()).map(|n| n as usize) else {
+            continue;
+        };
+        if start_line == 0 || start_line > lines.len() {
+            continue;
+        }
+        let end_line = v
+            .get("end")
+            .and_then(|n| n.as_u64())
+            .map(|n| (n as usize).min(lines.len()))
+            .unwrap_or(start_line);
+        if end_line < start_line {
+            continue;
+        }
+        let kind_str = v.get("kind").and_then(|s| s.as_str()).unwrap_or("");
+        let kind = match kind_str {
+            "function" | "prototype" => SymbolKind::Fn,
+            "method" => SymbolKind::Method,
+            "class" => SymbolKind::Class,
+            "struct" | "union" => SymbolKind::Struct,
+            "enum" => SymbolKind::Enum,
+            "typedef" => SymbolKind::Type,
+            "macro" | "variable" | "enumerator" => SymbolKind::Const,
+            _ => continue,
+        };
+        let scope = v.get("scope").and_then(|s| s.as_str());
+        let full_name = match scope {
+            Some(sc) if !sc.is_empty() && !sc.starts_with("__anon") => {
+                format!("{}.{name}", sc.replace("::", "."))
+            }
+            _ => name.to_string(),
+        };
+        let sig = collect_signature(&lines, start_line - 1, true);
+        let is_public = !scope.is_some_and(|sc| sc.starts_with("__anon"))
+            && !sig.starts_with("static ")
+            && !sig.starts_with("private ");
+        out.push(SymbolSpan {
+            name: full_name,
+            kind,
+            signature: sig,
+            start_line,
+            end_line,
+            is_public,
+        });
+    }
+    if out.is_empty() { None } else { Some(out) }
 }
 
 fn parse_c_family_callable(
@@ -1220,5 +1534,57 @@ void CQueryServer::CollectGarbage()
             names.contains(&"CQueryServer.CollectGarbage"),
             "got: {names:?}"
         );
+    }
+
+    #[test]
+    fn cpp_parser_handles_macros_if0_templates_raw_strings_and_fails_closed() {
+        let cpp = r#"#define BEGIN_BLOCK(x) \
+    do { \
+        int bogus = (x);
+
+#if 0
+void DeadBrokenFn() {
+    if (true) {
+#endif
+
+const char* kShader = R"glsl(
+void FakeShaderFn() { { {
+)glsl";
+
+template <
+    typename T,
+    typename U
+>
+class CacheTable {
+public:
+    T get(U key);
+};
+
+template <typename T>
+T clamp_val(T v)
+{
+    return v;
+}
+
+void UnclosedMacroHazard() {
+    int a = 1;
+"#;
+        let syms = extract_symbols(Path::new("cache.hpp"), cpp);
+        let names: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
+        assert!(!names.contains(&"DeadBrokenFn"), "#if 0 must be skipped");
+        assert!(
+            !names.contains(&"FakeShaderFn"),
+            "raw string literal must be skipped"
+        );
+        assert!(
+            !names.contains(&"UnclosedMacroHazard"),
+            "unclosed brace must fail closed instead of emitting bogus EOF span"
+        );
+        let cache = syms.iter().find(|s| s.name == "CacheTable").unwrap();
+        assert_eq!(cache.start_line, 14);
+        assert_eq!(cache.end_line, 21);
+        let clamp = syms.iter().find(|s| s.name == "clamp_val").unwrap();
+        assert_eq!(clamp.start_line, 23);
+        assert_eq!(clamp.end_line, 27);
     }
 }

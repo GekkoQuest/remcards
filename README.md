@@ -1,9 +1,11 @@
 # `remcards`
 
-**Cut real end-to-end AI coding agent token burn by ~37% cold (0 cards) — and up to 85%+ with a deck and log distillation.**  
+**Cut real end-to-end AI coding agent token burn by ~37% cold (0 cards) — and up to 85%+ with a deck and automatic log compression.**  
 Zero databases. Zero knowledge graphs. Zero external LLM API keys. Single ~3.7 MB native Rust binary.
 
 First-class support for **Antigravity**, **Claude Code**, **Gemini CLI**, and **OpenAI Codex CLI**.
+
+![remcards terminal demo](assets/demo.gif)
 
 ---
 
@@ -11,7 +13,7 @@ First-class support for **Antigravity**, **Claude Code**, **Gemini CLI**, and **
 
 ### 1. Real-World Blind A/B Audit (535,000-File C++/TS/Python Monorepo, 0 Cards)
 
-Two fresh agents, identical model and prompt, running a read-only bug & performance audit across three production subsystems (C++ server caching/locking/GC, C++ + TypeScript password hashing/auth, Win32/WebView2 launcher). Control read `CLAUDE.md` normally; Treatment ran **pure 0-card cold start** (no `.remcards.deck`, no `CLAUDE.md`). Exact host-reported token counts:
+Two fresh agents, identical model and prompt, running a read-only bug & performance audit across three production subsystems (C++ server caching/locking/GC, C++ + TypeScript password hashing/auth, Win32/WebView2 launcher). Control read `CLAUDE.md` normally; Treatment ran **pure 0-card cold start** (no `.remcards.deck`, no `CLAUDE.md`). Exact host-reported token counts ([full protocol](evals/ab_monorepo_cold_start/protocol.md) · [anonymized turn-by-turn JSON](evals/ab_monorepo_cold_start/usage.json)):
 
 | Metric | Baseline (`remcards` OFF) | `remcards` ON *(0-card cold start)* | Verified Delta |
 |---|---:|---:|---:|
@@ -91,9 +93,9 @@ On Turn 1, the assistant jumps straight to `L56-72`, checks `src/routes/auth.rs:
 
 | Pillar | How It Works | Why It Wins |
 |---|---|---|
-| **Live-Hydrated Code Coordinates (`@`)** | Pure-Rust multi-language structural extractor (Rust, C/C++/C#/Java, TS/JS, Python, Go, JSON, TOML) compiles exact live `Lstart-Lend` line ranges, signatures, and subproject-scoped callers on the fly — plus a **Cold-Start Zero-Card Live Micro-Map** on brand-new repos. | Works on **brand-new tasks** with 0 cards; **never goes stale** even when code shifts lines; cuts `--callers` to **19–50 ms** on 500k-file monorepos. |
+| **Live-Hydrated Code Coordinates (`@`)** | Pure-Rust multi-language structural extractor (Rust, C/C++/C#/Java with fail-closed `#if 0`/macro/template hardening + optional runtime `universal-ctags` fallback, TS/JS, Python, Go, JSON, TOML) compiles exact live `Lstart-Lend` line ranges, signatures, and subproject-scoped callers on the fly — plus a **Cold-Start Zero-Card Live Micro-Map** on brand-new repos. | Works on **brand-new tasks** with 0 cards; **never goes stale** even when code shifts lines; cuts `--callers` to **19–50 ms** on 500k-file monorepos. |
 | **Surprisal-Only Memory (`!` & `X`)** | Stores *only* **Prior Violations** (`!` invariants, `X` traps/dead-ends), verified via CRLF-safe SHA-256 file & live-symbol-span anchors, plus opt-in `guard: deny` rules in `PreToolUse`. | **100% precision / 100% recall**; **0 stale lies** injected; blocks forbidden commands before they spawn. |
-| **Output-Distilled Workflow Runner (`>` / `rem_run`)** | Runs named deck workflows or shell commands through deterministic lossless-signal distillers (Cargo, Vitest/Jest/TSC, Pytest/Ruff, Go, Git, search/listings like `git grep`/`ls-files`, Generic), archiving raw logs out-of-tree. | **93–96% test/build log compression** while preserving 100% of failing test names, `file:line` pointers, and medium search results without head/tail elision. |
+| **Automatic Log Compression (`>` / `rem_run` / `PreToolUse`)** | Compresses noisy test, build, lint, and git stdout/stderr via deterministic lossless-signal filters (Cargo, Vitest/Jest/TSC, Pytest/Ruff, Go, Git, search/listings like `git grep`/`ls-files`, Generic), archiving raw logs out-of-tree. In **Claude Code**, `PreToolUse` automatically wraps safe standalone Bash test/build/git commands (`REMCARDS_NO_AUTO_DISTILL=1` to opt out). | **93–96% test/build log compression** even when the model calls raw `Bash`, while preserving 100% of failing test names, `file:line` pointers, and medium search results without head/tail elision. |
 | **Compaction-Proof Working-Set Card** | Automatically maintains a ~90-token `[rem:working-set]` snapshot (dirty git files, last failure, disproved hypotheses) and re-injects it on compaction or session resume. | Zero re-explaining after compaction or across fresh sessions. |
 | **KV-Cache-First Delta Delivery** | Single-file `.remcards.deck` + 3-tier layering (`global` / `repo` / gitignored `local`), append-only tail injection, exact 0-1 DP token-budget knapsack, and `(card_id, rendered_hash)` prefix dedup. | Preserves prompt prefix KV cache; **0 tokens** on unrelated turns; never dirties `git status`. |
 
@@ -179,14 +181,34 @@ remcards promote <id>                          # Promote proven card from .remca
 
 ---
 
-## Reproduce the Benchmarks Yourself
+## How `remcards` Compares
+
+| Tool | Approach | External Infra / API Keys | Cross-Harness? | Tradeoff |
+|---|---|---|---|---|
+| **[Serena](https://github.com/oraios/serena)** | Full LSP language servers | Per-language LSP processes | MCP | Deepest compiler semantics, heavier tool surface & setup |
+| **[RTK](https://github.com/RTK-AI/rtk)** | `PreToolUse` Bash output compression | None (single binary) | Hook-based | Great for shell logs; no code maps or drift-checked memory |
+| **[Aider repo-map](https://aider.chat/docs/repomap.html)** | Tree-sitter symbol map | None | Aider only | Built into Aider, not a standalone MCP/hook engine |
+| **[claude-context](https://github.com/zilliztech/claude-context)** | Vector embeddings (~39% savings) | Vector DB + embedding API keys | MCP | Semantic search over large corpora, heavier infra & re-indexing |
+| **`remcards`** | **Live `@` maps + `!`/`X` anchored cards + auto log compression** | **None (~3.7 MB pure Rust binary)** | **Antigravity, Claude Code, Gemini CLI, Codex** | Lightweight all-in-one bundle; zero DB, zero API keys, instant cold start |
+
+---
+
+## Reproduce & Run Live Billed Benchmarks
 
 ```bash
+# 1. Deterministic zero-API-key CI eval suite (<1s)
 cargo build --release
 cargo test --release --test eval_benchmarks -- --nocapture
+
+# 2. Opt-in billed end-to-end A/B harness (tokbench-style: real input/cache/output tokens + verify pass/fail)
+python evals/live_bench.py \
+  --repo /path/to/repo \
+  --prompt "Fix the failing auth refresh test" \
+  --verify-cmd "cargo test -p auth" \
+  --mode warm --runs 3
 ```
 
-See [evals/README.md](evals/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for methodology, architecture, and contributor guidelines.
+See [evals/README.md](evals/README.md), [evals/ab_monorepo_cold_start/](evals/ab_monorepo_cold_start/), and [CONTRIBUTING.md](CONTRIBUTING.md) for full methodology and contributor guidelines.
 
 ## License
 

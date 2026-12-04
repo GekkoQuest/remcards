@@ -582,8 +582,9 @@ fn cmd_run(cwd: &Path, target: &str, raw_cmd: bool, budget: usize) -> Result<(),
     };
 
     let log_dir = runs_log_dir(&repo_root);
+    let run_dir = if raw_cmd { cwd } else { &repo_root };
     let res =
-        run_and_distill(&command, &repo_root, Some(&log_dir), budget).map_err(|e| e.to_string())?;
+        run_and_distill(&command, run_dir, Some(&log_dir), budget).map_err(|e| e.to_string())?;
 
     append_metric(
         &repo_root,
@@ -598,10 +599,12 @@ fn cmd_run(cwd: &Path, target: &str, raw_cmd: bool, budget: usize) -> Result<(),
     );
 
     println!("{}", res.distilled);
-    eprintln!(
-        "[remcards distill: {} raw -> {} distilled ({} tokens saved)]",
-        res.raw_tokens, res.distilled_tokens, res.saved_tokens
-    );
+    if res.saved_tokens > 0 {
+        eprintln!(
+            "[remcards distill: {} raw -> {} distilled ({} tokens saved)]",
+            res.raw_tokens, res.distilled_tokens, res.saved_tokens
+        );
+    }
 
     if res.exit_code != 0 {
         std::process::exit(res.exit_code);

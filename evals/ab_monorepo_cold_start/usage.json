@@ -1,0 +1,1129 @@
+{
+  "benchmark_id": "monorepo-3-subsystem-audit-cold-start-v1",
+  "date_utc": "2026-12-04",
+  "repo_profile": {
+    "anonymized": true,
+    "approx_files": 535000,
+    "languages": [
+      "C++",
+      "TypeScript",
+      "Python",
+      "MSBuild"
+    ],
+    "claude_md_bytes": 12288,
+    "claude_md_tokens_est": 4182
+  },
+  "model": "gemini-4-neon-xhigh",
+  "remcards_commit_tested": "7ed630c",
+  "notes": [
+    "All token counts are exact host-reported PLANNER_RESPONSE values extracted from agent execution logs.",
+    "Treatment arm ran in pure 0-card cold start (no .remcards.deck and no CLAUDE.md access) and prior to bare-path slicing and Windows cmd /S /C quoting fixes (commit 13bec5c).",
+    "All repository names, paths, and code snippets have been stripped from this usage record."
+  ],
+  "arms": {
+    "baseline_no_remcards": {
+      "had_claude_md": true,
+      "deck_cards": 0,
+      "verified_findings": 19,
+      "severity_breakdown": {
+        "critical": 3,
+        "high": 10,
+        "medium": 5,
+        "low": 1
+      },
+      "summary": {
+        "planner_turns": 28,
+        "elapsed_sec": 759.0,
+        "uncached_input_tokens": 492972,
+        "cache_read_tokens": 6765369,
+        "total_input_tokens": 7258341,
+        "output_tokens": 67005,
+        "total_tokens": 7325346,
+        "peak_turn_context_tokens": 491916,
+        "avg_output_tokens_per_turn": 2393.0,
+        "tokens_per_verified_finding": 385544.5,
+        "blended_cost_eq_1_0.1_5": 1504533.9,
+        "blended_cost_eq_1_0.1_6": 1571538.9,
+        "tool_calls": {
+          "read_file": 102,
+          "run_command": 30,
+          "send_message": 1,
+          "update_focus": 5,
+          "update_steps": 6
+        }
+      },
+      "turns": [
+        {
+          "turn": 1,
+          "elapsed_sec": 0.0,
+          "input_tokens": 18235,
+          "cache_read_tokens": 0,
+          "total_input_tokens": 18235,
+          "output_tokens": 853,
+          "tool_call_count": 3,
+          "tool_names": [
+            "update_focus",
+            "read_file",
+            "run_command"
+          ]
+        },
+        {
+          "turn": 2,
+          "elapsed_sec": 14.0,
+          "input_tokens": 5362,
+          "cache_read_tokens": 17231,
+          "total_input_tokens": 22593,
+          "output_tokens": 796,
+          "tool_call_count": 6,
+          "tool_names": [
+            "update_steps",
+            "run_command",
+            "run_command",
+            "run_command",
+            "run_command",
+            "run_command"
+          ]
+        },
+        {
+          "turn": 3,
+          "elapsed_sec": 46.0,
+          "input_tokens": 7550,
+          "cache_read_tokens": 22591,
+          "total_input_tokens": 30141,
+          "output_tokens": 607,
+          "tool_call_count": 7,
+          "tool_names": [
+            "update_steps",
+            "update_focus",
+            "run_command",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 4,
+          "elapsed_sec": 61.0,
+          "input_tokens": 23777,
+          "cache_read_tokens": 30139,
+          "total_input_tokens": 53916,
+          "output_tokens": 391,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 5,
+          "elapsed_sec": 67.0,
+          "input_tokens": 36070,
+          "cache_read_tokens": 53914,
+          "total_input_tokens": 89984,
+          "output_tokens": 1621,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 6,
+          "elapsed_sec": 84.0,
+          "input_tokens": 25701,
+          "cache_read_tokens": 89982,
+          "total_input_tokens": 115683,
+          "output_tokens": 593,
+          "tool_call_count": 5,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_command",
+            "run_command"
+          ]
+        },
+        {
+          "turn": 7,
+          "elapsed_sec": 99.0,
+          "input_tokens": 25677,
+          "cache_read_tokens": 115681,
+          "total_input_tokens": 141358,
+          "output_tokens": 447,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 8,
+          "elapsed_sec": 110.0,
+          "input_tokens": 18477,
+          "cache_read_tokens": 141356,
+          "total_input_tokens": 159833,
+          "output_tokens": 3989,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 9,
+          "elapsed_sec": 147.0,
+          "input_tokens": 17061,
+          "cache_read_tokens": 159831,
+          "total_input_tokens": 176892,
+          "output_tokens": 2445,
+          "tool_call_count": 6,
+          "tool_names": [
+            "run_command",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 10,
+          "elapsed_sec": 178.0,
+          "input_tokens": 21992,
+          "cache_read_tokens": 176890,
+          "total_input_tokens": 198882,
+          "output_tokens": 621,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_command"
+          ]
+        },
+        {
+          "turn": 11,
+          "elapsed_sec": 190.0,
+          "input_tokens": 11723,
+          "cache_read_tokens": 198880,
+          "total_input_tokens": 210603,
+          "output_tokens": 1212,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 12,
+          "elapsed_sec": 205.0,
+          "input_tokens": 8357,
+          "cache_read_tokens": 210601,
+          "total_input_tokens": 218958,
+          "output_tokens": 517,
+          "tool_call_count": 5,
+          "tool_names": [
+            "run_command",
+            "run_command",
+            "run_command",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 13,
+          "elapsed_sec": 224.0,
+          "input_tokens": 17873,
+          "cache_read_tokens": 218956,
+          "total_input_tokens": 236829,
+          "output_tokens": 2199,
+          "tool_call_count": 5,
+          "tool_names": [
+            "run_command",
+            "run_command",
+            "run_command",
+            "run_command",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 14,
+          "elapsed_sec": 259.0,
+          "input_tokens": 22178,
+          "cache_read_tokens": 236827,
+          "total_input_tokens": 259005,
+          "output_tokens": 1828,
+          "tool_call_count": 5,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_command",
+            "run_command"
+          ]
+        },
+        {
+          "turn": 15,
+          "elapsed_sec": 289.0,
+          "input_tokens": 11410,
+          "cache_read_tokens": 259003,
+          "total_input_tokens": 270413,
+          "output_tokens": 1854,
+          "tool_call_count": 5,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_command"
+          ]
+        },
+        {
+          "turn": 16,
+          "elapsed_sec": 312.0,
+          "input_tokens": 9722,
+          "cache_read_tokens": 270411,
+          "total_input_tokens": 280133,
+          "output_tokens": 4786,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "run_command",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 17,
+          "elapsed_sec": 360.0,
+          "input_tokens": 20170,
+          "cache_read_tokens": 280131,
+          "total_input_tokens": 300301,
+          "output_tokens": 661,
+          "tool_call_count": 7,
+          "tool_names": [
+            "update_steps",
+            "update_focus",
+            "run_command",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 18,
+          "elapsed_sec": 377.0,
+          "input_tokens": 13555,
+          "cache_read_tokens": 300299,
+          "total_input_tokens": 313854,
+          "output_tokens": 501,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 19,
+          "elapsed_sec": 384.0,
+          "input_tokens": 16517,
+          "cache_read_tokens": 313852,
+          "total_input_tokens": 330369,
+          "output_tokens": 467,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "run_command",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 20,
+          "elapsed_sec": 397.0,
+          "input_tokens": 27357,
+          "cache_read_tokens": 330367,
+          "total_input_tokens": 357724,
+          "output_tokens": 8504,
+          "tool_call_count": 6,
+          "tool_names": [
+            "run_command",
+            "read_file",
+            "read_file",
+            "run_command",
+            "run_command",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 21,
+          "elapsed_sec": 477.0,
+          "input_tokens": 13077,
+          "cache_read_tokens": 357722,
+          "total_input_tokens": 370799,
+          "output_tokens": 641,
+          "tool_call_count": 4,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 22,
+          "elapsed_sec": 492.0,
+          "input_tokens": 6696,
+          "cache_read_tokens": 370797,
+          "total_input_tokens": 377493,
+          "output_tokens": 4234,
+          "tool_call_count": 8,
+          "tool_names": [
+            "update_steps",
+            "update_focus",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 23,
+          "elapsed_sec": 528.0,
+          "input_tokens": 32497,
+          "cache_read_tokens": 377491,
+          "total_input_tokens": 409988,
+          "output_tokens": 374,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 24,
+          "elapsed_sec": 535.0,
+          "input_tokens": 18609,
+          "cache_read_tokens": 409986,
+          "total_input_tokens": 428595,
+          "output_tokens": 201,
+          "tool_call_count": 3,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 25,
+          "elapsed_sec": 541.0,
+          "input_tokens": 25011,
+          "cache_read_tokens": 428593,
+          "total_input_tokens": 453604,
+          "output_tokens": 1297,
+          "tool_call_count": 2,
+          "tool_names": [
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 26,
+          "elapsed_sec": 555.0,
+          "input_tokens": 9507,
+          "cache_read_tokens": 453602,
+          "total_input_tokens": 463109,
+          "output_tokens": 10711,
+          "tool_call_count": 5,
+          "tool_names": [
+            "update_steps",
+            "update_focus",
+            "run_command",
+            "run_command",
+            "run_command"
+          ]
+        },
+        {
+          "turn": 27,
+          "elapsed_sec": 651.0,
+          "input_tokens": 14024,
+          "cache_read_tokens": 463107,
+          "total_input_tokens": 477131,
+          "output_tokens": 14588,
+          "tool_call_count": 2,
+          "tool_names": [
+            "update_steps",
+            "send_message"
+          ]
+        },
+        {
+          "turn": 28,
+          "elapsed_sec": 759.0,
+          "input_tokens": 14787,
+          "cache_read_tokens": 477129,
+          "total_input_tokens": 491916,
+          "output_tokens": 67,
+          "tool_call_count": 0,
+          "tool_names": []
+        }
+      ]
+    },
+    "remcards_cold_start_0_cards": {
+      "had_claude_md": false,
+      "deck_cards": 0,
+      "verified_findings": 18,
+      "severity_breakdown": {
+        "critical": 3,
+        "high": 9,
+        "medium": 5,
+        "low": 1
+      },
+      "summary": {
+        "planner_turns": 35,
+        "elapsed_sec": 684.0,
+        "uncached_input_tokens": 300206,
+        "cache_read_tokens": 4245335,
+        "total_input_tokens": 4545541,
+        "output_tokens": 64213,
+        "total_tokens": 4609754,
+        "peak_turn_context_tokens": 289509,
+        "avg_output_tokens_per_turn": 1834.7,
+        "tokens_per_verified_finding": 256097.4,
+        "blended_cost_eq_1_0.1_5": 1045804.5,
+        "blended_cost_eq_1_0.1_6": 1110017.5,
+        "tool_calls": {
+          "mcp:rem_recall": 18,
+          "mcp:rem_run": 68,
+          "read_file": 103,
+          "send_message": 1
+        }
+      },
+      "turns": [
+        {
+          "turn": 1,
+          "elapsed_sec": 0.0,
+          "input_tokens": 18340,
+          "cache_read_tokens": 0,
+          "total_input_tokens": 18340,
+          "output_tokens": 716,
+          "tool_call_count": 2,
+          "tool_names": [
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 2,
+          "elapsed_sec": 12.0,
+          "input_tokens": 3043,
+          "cache_read_tokens": 15278,
+          "total_input_tokens": 18321,
+          "output_tokens": 547,
+          "tool_call_count": 3,
+          "tool_names": [
+            "mcp:rem_recall",
+            "mcp:rem_recall",
+            "mcp:rem_recall"
+          ]
+        },
+        {
+          "turn": 3,
+          "elapsed_sec": 21.0,
+          "input_tokens": 2137,
+          "cache_read_tokens": 17336,
+          "total_input_tokens": 19473,
+          "output_tokens": 680,
+          "tool_call_count": 6,
+          "tool_names": [
+            "mcp:rem_recall",
+            "mcp:rem_recall",
+            "mcp:rem_recall",
+            "mcp:rem_recall",
+            "mcp:rem_recall",
+            "mcp:rem_recall"
+          ]
+        },
+        {
+          "turn": 4,
+          "elapsed_sec": 30.0,
+          "input_tokens": 2411,
+          "cache_read_tokens": 18869,
+          "total_input_tokens": 21280,
+          "output_tokens": 612,
+          "tool_call_count": 3,
+          "tool_names": [
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 5,
+          "elapsed_sec": 54.0,
+          "input_tokens": 2071,
+          "cache_read_tokens": 20563,
+          "total_input_tokens": 22634,
+          "output_tokens": 488,
+          "tool_call_count": 4,
+          "tool_names": [
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 6,
+          "elapsed_sec": 79.0,
+          "input_tokens": 3308,
+          "cache_read_tokens": 20585,
+          "total_input_tokens": 23893,
+          "output_tokens": 699,
+          "tool_call_count": 5,
+          "tool_names": [
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 7,
+          "elapsed_sec": 88.0,
+          "input_tokens": 2734,
+          "cache_read_tokens": 22635,
+          "total_input_tokens": 25369,
+          "output_tokens": 1128,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "mcp:rem_recall",
+            "mcp:rem_recall",
+            "mcp:rem_recall",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 8,
+          "elapsed_sec": 102.0,
+          "input_tokens": 3829,
+          "cache_read_tokens": 25370,
+          "total_input_tokens": 29199,
+          "output_tokens": 1189,
+          "tool_call_count": 7,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 9,
+          "elapsed_sec": 114.0,
+          "input_tokens": 7102,
+          "cache_read_tokens": 29200,
+          "total_input_tokens": 36302,
+          "output_tokens": 3049,
+          "tool_call_count": 5,
+          "tool_names": [
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 10,
+          "elapsed_sec": 142.0,
+          "input_tokens": 4227,
+          "cache_read_tokens": 36303,
+          "total_input_tokens": 40530,
+          "output_tokens": 823,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "mcp:rem_recall",
+            "mcp:rem_recall",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 11,
+          "elapsed_sec": 151.0,
+          "input_tokens": 5795,
+          "cache_read_tokens": 40531,
+          "total_input_tokens": 46326,
+          "output_tokens": 1160,
+          "tool_call_count": 7,
+          "tool_names": [
+            "mcp:rem_run",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 12,
+          "elapsed_sec": 164.0,
+          "input_tokens": 9238,
+          "cache_read_tokens": 46327,
+          "total_input_tokens": 55565,
+          "output_tokens": 798,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 13,
+          "elapsed_sec": 174.0,
+          "input_tokens": 9233,
+          "cache_read_tokens": 55566,
+          "total_input_tokens": 64799,
+          "output_tokens": 1721,
+          "tool_call_count": 7,
+          "tool_names": [
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 14,
+          "elapsed_sec": 191.0,
+          "input_tokens": 11275,
+          "cache_read_tokens": 64800,
+          "total_input_tokens": 76075,
+          "output_tokens": 1745,
+          "tool_call_count": 7,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 15,
+          "elapsed_sec": 209.0,
+          "input_tokens": 9403,
+          "cache_read_tokens": 76076,
+          "total_input_tokens": 85479,
+          "output_tokens": 1909,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "mcp:rem_recall",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 16,
+          "elapsed_sec": 228.0,
+          "input_tokens": 8459,
+          "cache_read_tokens": 85480,
+          "total_input_tokens": 93939,
+          "output_tokens": 977,
+          "tool_call_count": 7,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 17,
+          "elapsed_sec": 239.0,
+          "input_tokens": 10592,
+          "cache_read_tokens": 93940,
+          "total_input_tokens": 104532,
+          "output_tokens": 4146,
+          "tool_call_count": 7,
+          "tool_names": [
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 18,
+          "elapsed_sec": 279.0,
+          "input_tokens": 10353,
+          "cache_read_tokens": 104533,
+          "total_input_tokens": 114886,
+          "output_tokens": 828,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 19,
+          "elapsed_sec": 308.0,
+          "input_tokens": 3694,
+          "cache_read_tokens": 114887,
+          "total_input_tokens": 118581,
+          "output_tokens": 751,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 20,
+          "elapsed_sec": 317.0,
+          "input_tokens": 8921,
+          "cache_read_tokens": 118582,
+          "total_input_tokens": 127503,
+          "output_tokens": 1959,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 21,
+          "elapsed_sec": 335.0,
+          "input_tokens": 5768,
+          "cache_read_tokens": 127504,
+          "total_input_tokens": 133272,
+          "output_tokens": 1270,
+          "tool_call_count": 7,
+          "tool_names": [
+            "mcp:rem_run",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "mcp:rem_recall",
+            "mcp:rem_recall"
+          ]
+        },
+        {
+          "turn": 22,
+          "elapsed_sec": 348.0,
+          "input_tokens": 9000,
+          "cache_read_tokens": 133273,
+          "total_input_tokens": 142273,
+          "output_tokens": 3502,
+          "tool_call_count": 7,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 23,
+          "elapsed_sec": 379.0,
+          "input_tokens": 21148,
+          "cache_read_tokens": 142274,
+          "total_input_tokens": 163422,
+          "output_tokens": 3702,
+          "tool_call_count": 7,
+          "tool_names": [
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 24,
+          "elapsed_sec": 413.0,
+          "input_tokens": 19125,
+          "cache_read_tokens": 163423,
+          "total_input_tokens": 182548,
+          "output_tokens": 1245,
+          "tool_call_count": 7,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 25,
+          "elapsed_sec": 425.0,
+          "input_tokens": 23788,
+          "cache_read_tokens": 182549,
+          "total_input_tokens": 206337,
+          "output_tokens": 601,
+          "tool_call_count": 7,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 26,
+          "elapsed_sec": 434.0,
+          "input_tokens": 18672,
+          "cache_read_tokens": 206338,
+          "total_input_tokens": 225010,
+          "output_tokens": 1070,
+          "tool_call_count": 7,
+          "tool_names": [
+            "mcp:rem_run",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 27,
+          "elapsed_sec": 448.0,
+          "input_tokens": 10198,
+          "cache_read_tokens": 225011,
+          "total_input_tokens": 235209,
+          "output_tokens": 3265,
+          "tool_call_count": 7,
+          "tool_names": [
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "read_file",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 28,
+          "elapsed_sec": 479.0,
+          "input_tokens": 9125,
+          "cache_read_tokens": 235210,
+          "total_input_tokens": 244335,
+          "output_tokens": 962,
+          "tool_call_count": 7,
+          "tool_names": [
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 29,
+          "elapsed_sec": 492.0,
+          "input_tokens": 3456,
+          "cache_read_tokens": 244336,
+          "total_input_tokens": 247792,
+          "output_tokens": 591,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 30,
+          "elapsed_sec": 500.0,
+          "input_tokens": 4916,
+          "cache_read_tokens": 247793,
+          "total_input_tokens": 252709,
+          "output_tokens": 556,
+          "tool_call_count": 6,
+          "tool_names": [
+            "read_file",
+            "mcp:rem_run",
+            "mcp:rem_recall",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 31,
+          "elapsed_sec": 508.0,
+          "input_tokens": 5747,
+          "cache_read_tokens": 252710,
+          "total_input_tokens": 258457,
+          "output_tokens": 7063,
+          "tool_call_count": 5,
+          "tool_names": [
+            "mcp:rem_run",
+            "mcp:rem_run",
+            "read_file",
+            "read_file",
+            "read_file"
+          ]
+        },
+        {
+          "turn": 32,
+          "elapsed_sec": 569.0,
+          "input_tokens": 12741,
+          "cache_read_tokens": 258458,
+          "total_input_tokens": 271199,
+          "output_tokens": 366,
+          "tool_call_count": 3,
+          "tool_names": [
+            "read_file",
+            "read_file",
+            "mcp:rem_run"
+          ]
+        },
+        {
+          "turn": 33,
+          "elapsed_sec": 577.0,
+          "input_tokens": 3693,
+          "cache_read_tokens": 271200,
+          "total_input_tokens": 274893,
+          "output_tokens": 206,
+          "tool_call_count": 1,
+          "tool_names": [
+            "read_file"
+          ]
+        },
+        {
+          "turn": 34,
+          "elapsed_sec": 581.0,
+          "input_tokens": 2706,
+          "cache_read_tokens": 272844,
+          "total_input_tokens": 275550,
+          "output_tokens": 13840,
+          "tool_call_count": 1,
+          "tool_names": [
+            "send_message"
+          ]
+        },
+        {
+          "turn": 35,
+          "elapsed_sec": 684.0,
+          "input_tokens": 13958,
+          "cache_read_tokens": 275551,
+          "total_input_tokens": 289509,
+          "output_tokens": 49,
+          "tool_call_count": 0,
+          "tool_names": []
+        }
+      ]
+    }
+  },
+  "comparison_remcards_vs_baseline_pct": {
+    "total_tokens_pct": -37.07,
+    "uncached_input_tokens_pct": -39.1,
+    "cache_read_tokens_pct": -37.25,
+    "total_input_tokens_pct": -37.37,
+    "output_tokens_pct": -4.17,
+    "peak_turn_context_tokens_pct": -41.15,
+    "elapsed_sec_pct": -9.88,
+    "tokens_per_verified_finding_pct": -33.58,
+    "blended_cost_eq_1_0.1_5_pct": -30.49,
+    "blended_cost_eq_1_0.1_6_pct": -29.37
+  }
+}
