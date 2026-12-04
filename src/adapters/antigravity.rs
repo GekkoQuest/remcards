@@ -195,7 +195,7 @@ impl HarnessAdapter for AntigravityAdapter {
         let plugin_json = json!({
             "name": "remcards",
             "description": "AI-native context efficiency engine: live-hydrated code coordinates, surprisal memory, and distilled workflow execution.",
-            "repository": "https://github.com/remcards/remcards"
+            "repository": "https://github.com/GekkoQuest/remcards"
         });
         fs::write(
             &plugin_json_path,

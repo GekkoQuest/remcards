@@ -11,7 +11,7 @@ const binPath = path.join(__dirname, "..", "native", exe);
 if (!fs.existsSync(binPath)) {
   console.error(
     `remcards native binary not found at ${binPath}.\n` +
-      `Re-run \`npm rebuild remcards\` or install via Cargo: \`cargo install --git https://github.com/remcards/remcards\`.`
+      `Re-run \`npm rebuild remcards\` or install via Cargo: \`cargo install --git https://github.com/GekkoQuest/remcards\`.`
   );
   process.exit(1);
 }

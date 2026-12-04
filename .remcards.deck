@@ -12,7 +12,7 @@ source: scan
 
 @card rust-workflow [workflow]
 when: paths="Cargo.toml,src/**/*.rs" | cmd="^cargo\b" | err="error\[E\d+\]|test result: FAILED" | ask="rust,cargo,test,build,clippy,compile"
-anchor: Cargo.toml#sha256:7032cefbc83e
+anchor: Cargo.toml#sha256:083d530c8357
 slice: src/lib.rs
 priority: high
 source: scan

@@ -1,21 +1,21 @@
 class Remcards < Formula
   desc "AI-native context efficiency engine: live code coordinates, surprisal memory, and distilled workflows"
-  homepage "https://github.com/remcards/remcards"
+  homepage "https://github.com/GekkoQuest/remcards"
   version "0.1.0"
   license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/remcards/remcards/releases/download/v#{version}/remcards-v#{version}-aarch64-apple-darwin.tar.gz"
+      url "https://github.com/GekkoQuest/remcards/releases/download/v#{version}/remcards-v#{version}-aarch64-apple-darwin.tar.gz"
       sha256 "REPLACE_WITH_ARM64_SHA256"
     else
-      url "https://github.com/remcards/remcards/releases/download/v#{version}/remcards-v#{version}-x86_64-apple-darwin.tar.gz"
+      url "https://github.com/GekkoQuest/remcards/releases/download/v#{version}/remcards-v#{version}-x86_64-apple-darwin.tar.gz"
       sha256 "REPLACE_WITH_X86_64_SHA256"
     end
   end
 
   on_linux do
-    url "https://github.com/remcards/remcards/releases/download/v#{version}/remcards-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
+    url "https://github.com/GekkoQuest/remcards/releases/download/v#{version}/remcards-v#{version}-x86_64-unknown-linux-gnu.tar.gz"
     sha256 "REPLACE_WITH_LINUX_SHA256"
   end
 

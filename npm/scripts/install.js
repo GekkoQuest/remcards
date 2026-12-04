@@ -6,7 +6,7 @@ const path = require("path");
 const { execFileSync } = require("child_process");
 const pkg = require("../package.json");
 
-const REPO = process.env.REMCARDS_RELEASE_REPO || "remcards/remcards";
+const REPO = process.env.REMCARDS_RELEASE_REPO || "GekkoQuest/remcards";
 
 function resolveTarget() {
   const key = `${process.platform}-${process.arch}`;
