@@ -1,0 +1,9 @@
+/target
+/npm/native
+Cargo.lock
+.remcards.local.deck
+*.pre-remcards.bak
+*.swp
+*.tmp
+.DS_Store
+Thumbs.db

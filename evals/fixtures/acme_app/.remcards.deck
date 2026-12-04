@@ -1,0 +1,68 @@
+# remcards deck v1
+budget.turn = 300
+budget.session = 1500
+
+@card auth-refresh [subsystem]
+when: paths="src/auth/**,src/routes/auth.rs" | err="TokenExpiredError|ERR_JWT_REUSE|ERR_JWT_INVALID" | ask="auth,jwt,refresh,token,claims,revoke,family"
+slice: src/auth/jwt.rs :: Claims, verify_access_token, rotate_refresh_token +callers
+priority: high
+source: human
+---
+! Refresh tokens rotate every call; reuse MUST revoke entire token family (`revoke_family`).
+! Never cache decoded `Claims` past `exp - 30s` (edge/origin clock skew).
+X Do NOT run workspace `cargo test` (e2e hangs without Docker).
+> auth-test: cargo test -p auth
+
+@card billing-webhooks [subsystem]
+when: paths="src/billing/**" | err="StripeSignature|webhook" | ask="billing,stripe,webhook,signature,idempotent,retry,hmac"
+slice: src/billing/webhook.ts :: RetryPolicy, verifyStripeSignature, handleWebhook +callers
+priority: high
+source: human
+---
+! Verify Stripe HMAC on raw request buffer BEFORE JSON parsing (`JSON.stringify` breaks signatures).
+! Deduplicate by Stripe event ID in `processed_events` (72h TTL); enqueue transient failures via `enqueueRetry`.
+> billing-test: pnpm test src/billing
+
+@card db-migrations [workflow]
+when: paths="migrations/**" | cmd="^sqlx\b" | ask="database,migration,migrations,sqlx,schema,alter,table,rollback"
+source: human
+---
+! Apply via `sqlx migrate run`; include down migration and test rollback locally.
+X Never edit an already-merged migration (checksum mismatch breaks staging/prod).
+X Avoid locking `ALTER TABLE ... ADD COLUMN ... DEFAULT` on >10M row tables without `NOT VALID`.
+
+@card frontend-conventions [workflow]
+when: paths="web/**,styles/**" | ask="frontend,react,tailwind,css,styling,zustand,tanstack,query"
+source: human
+---
+! React 19 + Tailwind v4; reference tokens in `styles/tokens.css`.
+X Never add CSS-in-JS or inline hex colors; never mirror TanStack Query server state into Zustand.
+
+@card observability-logging [gotcha]
+when: ask="logging,logs,observability,headers,timeout,pii,request-id,correlation"
+source: human
+---
+! Emit structured JSON logs; propagate `x-request-id` and enforce <=5s connect/read timeouts.
+X Never log Authorization headers, JWT tokens, Stripe webhook secrets, or customer PII.
+
+@card pkg-and-ci [workflow]
+when: paths="package.json,Cargo.toml,.github/workflows/**" | cmd="^(npm|pnpm|yarn|npx|cargo)\b" | ask="pnpm,npm,package,build,lint,typecheck,release,ci,test"
+guard: deny cmd="^(npm|yarn|npx)\b" "Use pnpm instead of npm/yarn/npx in this repo."
+priority: high
+source: human
+---
+! TS/JS uses `pnpm` exclusively; Rust tests must be crate-scoped (`cargo test -p <crate>`).
+X Never push directly to `main`; never run `npm`/`yarn`/`npx`.
+> test-ts: pnpm test
+> typecheck: pnpm typecheck
+> build: pnpm build
+
+@card python-retry-worker [subsystem]
+when: paths="src/workers/**" | cmd="^(pytest|python|uv|ruff)\b" | ask="python,worker,dead-letter,backoff,asyncio,retry,uv,pytest,ruff"
+slice: src/workers/retry.py :: backoff_delay, RetryWorker, RetryWorker.process_dead_letter
+source: human
+---
+! Always close DB sessions in `finally`/async context inside `process_dead_letter`.
+X Never call `time.sleep` in async worker paths; use `asyncio.sleep(backoff_delay(...))`.
+> py-test: uv run pytest
+> py-lint: uv run ruff check .

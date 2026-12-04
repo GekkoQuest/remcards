@@ -1,0 +1,24 @@
+# remcards deck v1
+
+@card repo-layout [arch]
+when: ask="architecture,structure,layout,overview,entrypoint,repo"
+slice: src/lib.rs
+slice: src/main.rs
+source: scan
+---
+! Layout: src/(24), target/(8), evals/(2), tests/(1)
+! Languages: .rs:25
+! Entrypoints: src/lib.rs, src/main.rs
+
+@card rust-workflow [workflow]
+when: paths="Cargo.toml,src/**/*.rs" | cmd="^cargo\b" | err="error\[E\d+\]|test result: FAILED" | ask="rust,cargo,test,build,clippy,compile"
+anchor: Cargo.toml#sha256:40cbbd1ca92d
+slice: src/lib.rs
+priority: high
+source: scan
+---
+! Rust crate `remcards`; prefer `rem_run` for distilled test/clippy output.
+> test: cargo test
+> check: cargo check --all-targets
+> clippy: cargo clippy --all-targets -- -D warnings
+> build: cargo build --release

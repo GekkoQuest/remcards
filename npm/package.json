@@ -1,0 +1,33 @@
+{
+  "name": "remcards",
+  "version": "0.1.0",
+  "description": "AI-native context efficiency engine: live-hydrated code coordinates, surprisal memory, and distilled workflow execution.",
+  "license": "(MIT OR Apache-2.0)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/remcards/remcards.git"
+  },
+  "bin": {
+    "remcards": "bin/remcards.js"
+  },
+  "files": [
+    "bin/",
+    "scripts/"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/install.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "context",
+    "mcp",
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "antigravity"
+  ]
+}

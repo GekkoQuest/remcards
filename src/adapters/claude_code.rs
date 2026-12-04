@@ -1,0 +1,312 @@
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::adapters::{
+    HarnessAdapter, HookEvent, HookOutcome, InstallReport, InstallScope, ToolDecisionKind,
+    load_or_init_json, quote_cmd_path, stage_global_binary, upsert_hook_group,
+    upsert_mcp_server_json,
+};
+
+pub struct ClaudeCodeAdapter;
+
+#[derive(Debug, Deserialize)]
+struct ClaudePayload {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    hook_event_name: String,
+    #[serde(default)]
+    tool_name: String,
+    #[serde(default)]
+    tool_input: Value,
+    #[serde(default)]
+    tool_response: Value,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    stop_hook_active: bool,
+}
+
+impl ClaudeCodeAdapter {
+    fn extract_error(p: &ClaudePayload) -> Option<String> {
+        if let Some(e) = &p.error
+            && !e.trim().is_empty()
+        {
+            return Some(e.clone());
+        }
+        if let Some(e) = p.tool_response.get("error").and_then(|v| v.as_str())
+            && !e.trim().is_empty()
+        {
+            return Some(e.to_string());
+        }
+        if p.tool_response.get("is_error").and_then(|v| v.as_bool()) == Some(true)
+            && let Some(s) = p.tool_response.get("stderr").and_then(|v| v.as_str())
+        {
+            return Some(s.to_string());
+        }
+        None
+    }
+}
+
+impl HarnessAdapter for ClaudeCodeAdapter {
+    fn name(&self) -> &'static str {
+        "claude-code"
+    }
+
+    fn parse_hook(&self, event_hint: &str, raw_json: &str) -> Result<HookEvent, String> {
+        let p: ClaudePayload = if raw_json.trim().is_empty() {
+            serde_json::from_str("{}").map_err(|e| e.to_string())?
+        } else {
+            serde_json::from_str(raw_json)
+                .map_err(|e| format!("invalid Claude Code hook JSON: {e}"))?
+        };
+        let cwd = if p.cwd.trim().is_empty() {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        } else {
+            PathBuf::from(&p.cwd)
+        };
+        let conv = if p.session_id.is_empty() {
+            "claude-default".to_string()
+        } else {
+            p.session_id.clone()
+        };
+        let key = if !event_hint.is_empty() {
+            event_hint.to_ascii_lowercase()
+        } else {
+            p.hook_event_name.to_ascii_lowercase()
+        };
+
+        match key.as_str() {
+            "session-start" | "sessionstart" => Ok(HookEvent::SessionStart {
+                conversation_id: conv,
+                cwd,
+            }),
+            "user-prompt-submit" | "userpromptsubmit" | "pre-invocation" => {
+                Ok(HookEvent::PreInvocation {
+                    conversation_id: conv,
+                    cwd,
+                    last_user_input: p.prompt,
+                    invocation_num: 1,
+                    initial_num_steps: 0,
+                })
+            }
+            "pre-tool-use" | "pretooluse" => Ok(HookEvent::PreToolUse {
+                conversation_id: conv,
+                cwd,
+                tool_name: p.tool_name,
+                args: p.tool_input,
+            }),
+            "post-tool-use" | "posttooluse" => {
+                let err = Self::extract_error(&p);
+                Ok(HookEvent::PostToolUse {
+                    conversation_id: conv,
+                    cwd,
+                    tool_name: p.tool_name,
+                    args: p.tool_input,
+                    error: err,
+                })
+            }
+            "stop" => Ok(HookEvent::Stop {
+                conversation_id: conv,
+                cwd,
+                continuation_active: p.stop_hook_active,
+            }),
+            other => Err(format!("unsupported Claude Code hook event '{other}'")),
+        }
+    }
+
+    fn format_response(&self, event: &HookEvent, outcome: &HookOutcome) -> Result<String, String> {
+        let val = match (event, outcome) {
+            (HookEvent::SessionStart { .. }, HookOutcome::InjectSystemMessage(msg)) => json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": msg
+                }
+            }),
+            (HookEvent::PreInvocation { .. }, HookOutcome::InjectSystemMessage(msg)) => json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": msg
+                }
+            }),
+            (
+                HookEvent::PreToolUse { .. },
+                HookOutcome::ToolDecision {
+                    decision: ToolDecisionKind::Deny,
+                    reason,
+                },
+            ) => json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": reason.clone().unwrap_or_else(|| "Blocked by remcards guard.".into())
+                }
+            }),
+            (
+                HookEvent::PreToolUse { .. },
+                HookOutcome::ToolDecision {
+                    decision: ToolDecisionKind::Ask,
+                    reason,
+                },
+            ) => json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "ask",
+                    "permissionDecisionReason": reason.clone().unwrap_or_else(|| "Confirm remcards guard.".into())
+                }
+            }),
+            _ => json!({}),
+        };
+        serde_json::to_string(&val).map_err(|e| e.to_string())
+    }
+
+    fn install(
+        &self,
+        scope: InstallScope,
+        workspace_root: &Path,
+        bin_path: &Path,
+    ) -> Result<InstallReport, String> {
+        let home =
+            dirs::home_dir().ok_or_else(|| "unable to resolve home directory".to_string())?;
+        let (settings_dir, mcp_path) = match scope {
+            InstallScope::Workspace => (
+                workspace_root.join(".claude"),
+                workspace_root.join(".mcp.json"),
+            ),
+            InstallScope::Global => (home.join(".claude"), home.join(".claude.json")),
+        };
+        fs::create_dir_all(&settings_dir).map_err(|e| e.to_string())?;
+
+        let effective_bin = match scope {
+            InstallScope::Global => stage_global_binary(bin_path),
+            InstallScope::Workspace => bin_path.to_path_buf(),
+        };
+        let (bin_str, quoted_bin) = quote_cmd_path(&effective_bin);
+
+        let settings_path = settings_dir.join("settings.json");
+        let mut settings = load_or_init_json(&settings_path);
+
+        upsert_hook_group(
+            &mut settings,
+            "SessionStart",
+            json!({
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{quoted_bin} hook claude-code session-start")
+                }]
+            }),
+        );
+        upsert_hook_group(
+            &mut settings,
+            "UserPromptSubmit",
+            json!({
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{quoted_bin} hook claude-code user-prompt-submit")
+                }]
+            }),
+        );
+        upsert_hook_group(
+            &mut settings,
+            "PreToolUse",
+            json!({
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{quoted_bin} hook claude-code pre-tool-use")
+                }]
+            }),
+        );
+        upsert_hook_group(
+            &mut settings,
+            "PostToolUse",
+            json!({
+                "matcher": "*",
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{quoted_bin} hook claude-code post-tool-use")
+                }]
+            }),
+        );
+        upsert_hook_group(
+            &mut settings,
+            "Stop",
+            json!({
+                "hooks": [{
+                    "type": "command",
+                    "command": format!("{quoted_bin} hook claude-code stop")
+                }]
+            }),
+        );
+
+        fs::write(
+            &settings_path,
+            serde_json::to_string_pretty(&settings).unwrap(),
+        )
+        .map_err(|e| e.to_string())?;
+        upsert_mcp_server_json(&mcp_path, &bin_str)?;
+
+        Ok(InstallReport {
+            adapter: self.name().to_string(),
+            target_dir: settings_dir,
+            files_written: vec![settings_path, mcp_path],
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn claude_code_hook_formats_and_non_destructive_install() {
+        let adapter = ClaudeCodeAdapter;
+        let ev = adapter
+            .parse_hook(
+                "user-prompt-submit",
+                r#"{"session_id":"s1","cwd":".","prompt":"fix auth"}"#,
+            )
+            .unwrap();
+        let resp = adapter
+            .format_response(&ev, &HookOutcome::InjectSystemMessage("[rem:auth]".into()))
+            .unwrap();
+        let v: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(v["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+        assert_eq!(v["hookSpecificOutput"]["additionalContext"], "[rem:auth]");
+
+        let tmp = TempDir::new().unwrap();
+        fs::create_dir_all(tmp.path().join(".claude")).unwrap();
+        fs::write(
+            tmp.path().join(".claude/settings.json"),
+            r#"{"theme":"dark","hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"echo custom"}]}]}}"#,
+        )
+        .unwrap();
+
+        adapter
+            .install(InstallScope::Workspace, tmp.path(), Path::new("remcards"))
+            .unwrap();
+        // Install twice to ensure idempotency (no duplicate hooks!)
+        adapter
+            .install(InstallScope::Workspace, tmp.path(), Path::new("remcards"))
+            .unwrap();
+
+        let merged: Value = serde_json::from_str(
+            &fs::read_to_string(tmp.path().join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(merged["theme"], "dark");
+        assert_eq!(merged["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+
+        let mcp: Value =
+            serde_json::from_str(&fs::read_to_string(tmp.path().join(".mcp.json")).unwrap())
+                .unwrap();
+        assert_eq!(mcp["mcpServers"]["remcards"]["args"][0], "mcp");
+    }
+}
