@@ -34,4 +34,4 @@ cargo test --release --test eval_benchmarks -- --nocapture
 
 ## Licensing
 
-Contributions are dual-licensed under `MIT OR Apache-2.0`.
+Contributions are licensed under the [MIT License](LICENSE).

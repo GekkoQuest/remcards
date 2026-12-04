@@ -2,7 +2,7 @@ class Remcards < Formula
   desc "AI-native context efficiency engine: live code coordinates, surprisal memory, and distilled workflows"
   homepage "https://github.com/remcards/remcards"
   version "0.1.0"
-  license any_of: ["MIT", "Apache-2.0"]
+  license "MIT"
 
   on_macos do
     if Hardware::CPU.arm?

@@ -171,4 +171,4 @@ See [evals/README.md](evals/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md) fo
 
 ## License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Licensed under the [MIT License](LICENSE).
