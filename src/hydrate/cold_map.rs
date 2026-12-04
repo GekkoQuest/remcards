@@ -7,6 +7,18 @@ use crate::deck::{estimate_tokens, normalize_rel_path};
 use crate::hydrate::callers::{is_ignored_dir_name, is_searchable_source, is_test_path};
 use crate::hydrate::symbols::{SymbolSpan, extract_symbols};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ColdMapMode {
+    /// Automatic hook mode (`PreInvocation`): ONLY fires on unmistakable code-shaped tokens
+    /// (backticked spans, file paths/extensions, camelCase, multi-cap PascalCase, snake_case, `::`).
+    /// Plain-English prose returns `None` in 0 ms without touching the filesystem.
+    #[default]
+    StrictCodeTokens,
+    /// Explicit tool mode (`rem_recall` / `remcards recall`): allows explicit multi-keyword queries
+    /// in addition to code-shaped tokens, while still preventing single generic English noun hits.
+    ExplicitRecall,
+}
+
 #[derive(Debug, Clone)]
 pub struct ColdMapResult {
     pub rendered: String,
@@ -14,7 +26,8 @@ pub struct ColdMapResult {
     pub matched_files: Vec<String>,
 }
 
-const COLD_MAP_MIN_SCORE: f64 = 6.0;
+const COLD_MAP_MIN_SCORE_STRICT: f64 = 8.0;
+const COLD_MAP_MIN_SCORE_EXPLICIT: f64 = 6.0;
 const MAX_PATH_WALK_FILES: usize = 15_000;
 const TOP_PATH_CANDIDATES: usize = 30;
 
@@ -27,15 +40,40 @@ struct IndexedPath {
 }
 
 /// Two-pass zero-read-first live coordinate synthesizer for cold-start / unmapped repo areas.
-/// Pass 1 walks up to 15,000 source paths with ZERO disk reads and ranks by exact compound identifiers + path tokens.
+/// Pass 1 walks up to 15,000 source paths with ZERO disk reads and ranks by exact code tokens.
 /// Pass 2 reads only top path candidates (plus a fair round-robin scan across top-level dirs if needed).
-/// Returns `None` (0 tokens!) when no strong repo-specific symbol/path match exists.
-pub fn synthesize_cold_map(repo_root: &Path, prompt: &str, budget: usize) -> Option<ColdMapResult> {
-    let exact_idents = extract_exact_identifiers(prompt);
-    let query_tokens = extract_distinctive_tokens(prompt);
-    if exact_idents.is_empty() && query_tokens.is_empty() {
-        return None;
-    }
+/// Returns `None` (0 ms, 0 tokens!) immediately in `StrictCodeTokens` mode when the prompt has
+/// no code-shaped tokens (paths, backticks, camelCase/PascalCase/snake_case/`::`).
+pub fn synthesize_cold_map(
+    repo_root: &Path,
+    prompt: &str,
+    budget: usize,
+    mode: ColdMapMode,
+) -> Option<ColdMapResult> {
+    let exact_idents = extract_code_tokens(prompt);
+    let (query_tokens, min_score, require_multi_or_exact) = match mode {
+        ColdMapMode::StrictCodeTokens => {
+            // Fast 0-ms exit on plain-English prose prompts (zero filesystem I/O, zero false positives!)
+            if exact_idents.is_empty() {
+                return None;
+            }
+            let sub = split_tokens_from_code_refs(&exact_idents);
+            (sub, COLD_MAP_MIN_SCORE_STRICT, false)
+        }
+        ColdMapMode::ExplicitRecall => {
+            let mut sub = split_tokens_from_code_refs(&exact_idents);
+            let extra = extract_explicit_query_tokens(prompt);
+            for t in extra {
+                if !sub.contains(&t) {
+                    sub.push(t);
+                }
+            }
+            if exact_idents.is_empty() && sub.is_empty() {
+                return None;
+            }
+            (sub, COLD_MAP_MIN_SCORE_EXPLICIT, exact_idents.is_empty())
+        }
+    };
     let prompt_wants_tests = prompt.to_ascii_lowercase().contains("test");
 
     // Pass 1: Zero-file-read path index across the entire repository (never starved by one huge dir)
@@ -152,8 +190,11 @@ pub fn synthesize_cold_map(repo_root: &Path, prompt: &str, budget: usize) -> Opt
             if item.is_test && !prompt_wants_tests {
                 total_score *= 0.55;
             }
+            if require_multi_or_exact && total_score < 7.0 {
+                return None;
+            }
 
-            if total_score >= COLD_MAP_MIN_SCORE && !scored_syms.is_empty() {
+            if total_score >= min_score && !scored_syms.is_empty() {
                 scored_syms.sort_by(|a, b| {
                     b.0.partial_cmp(&a.0)
                         .unwrap_or(std::cmp::Ordering::Equal)
@@ -366,47 +407,191 @@ fn is_test_symbol(name: &str) -> bool {
     leaf.starts_with("test_") || leaf.ends_with("_test") || leaf.contains("_resolves_hook_")
 }
 
-/// Extracts exact compound identifiers & filenames from a prompt (e.g. `NtlPasswordHash`,
-/// `CQueryServerGuard`, `rules.ts`, `kUiFiles`, `TimelessLauncher`, `solve_knapsack`).
-fn extract_exact_identifiers(prompt: &str) -> Vec<String> {
+/// Extracts ONLY unmistakable code-shaped tokens from a prompt:
+/// 1. Backticked spans (`` `kUiFiles` ``, `` `main.cpp` ``, `` `CQueryServerGuard` ``)
+/// 2. File paths (`src/auth/jwt.rs`, `DboClient\Tool\TimelessLauncher\main.cpp`)
+/// 3. Filenames with known source/config extensions (`rules.ts`, `TimelessLauncher.rc`, `Cargo.toml`)
+/// 4. Qualified names (`Class::Method`)
+/// 5. Code-cased identifiers: `camelCase`, multi-cap `PascalCase` (>=2 uppercase letters so plain
+///    sentence-start words like "Analyze" are excluded), `snake_case`, and `SCREAMING_SNAKE`.
+pub fn extract_code_tokens(prompt: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut push = |tok: &str| {
+        let low = tok.to_ascii_lowercase();
+        if low.len() >= 3 && !is_generic_stopword(&low) && seen.insert(low.clone()) {
+            out.push(low);
+        }
+    };
+
+    // 1. Backticked code spans (`...`)
+    let mut chars = prompt.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '`' {
+            let mut span = String::new();
+            for c in chars.by_ref() {
+                if c == '`' {
+                    break;
+                }
+                span.push(c);
+            }
+            for part in
+                span.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')'))
+            {
+                let cleaned = part
+                    .trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ':'))
+                    .replace('\\', "/");
+                if cleaned.len() >= 3
+                    && cleaned.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':')
+                    })
+                {
+                    if let Some(leaf) = cleaned.rsplit('/').next()
+                        && leaf.len() >= 3
+                    {
+                        push(leaf);
+                    }
+                    if cleaned.contains("::") {
+                        for seg in cleaned.split("::") {
+                            if seg.len() >= 3 {
+                                push(seg);
+                            }
+                        }
+                    }
+                    push(&cleaned);
+                }
+            }
+        }
+    }
+
+    // 2. Free-text code-shaped tokens (paths, known extensions, qualified `::`, camel/Pascal/snake)
     for raw in prompt.split(|c: char| {
         c.is_whitespace()
             || matches!(
                 c,
-                ',' | ';'
-                    | '('
-                    | ')'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '"'
-                    | '\''
-                    | '`'
-                    | '?'
-                    | '!'
-                    | ':'
-                    | '/'
+                ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '`' | '?' | '!'
             )
     }) {
-        let tok = raw.trim_matches('.');
-        if tok.len() < 4 {
+        let trimmed = raw.trim_matches(|c: char| matches!(c, '.' | ':'));
+        if trimmed.len() < 4 || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
             continue;
         }
-        let has_internal_upper = tok.chars().skip(1).any(|c| c.is_ascii_uppercase());
-        let has_underscore = tok.contains('_');
-        let has_ext = tok.contains('.')
-            && tok.rsplit_once('.').is_some_and(|(a, b)| {
-                !a.is_empty()
-                    && (1..=4).contains(&b.len())
-                    && b.chars().all(|c| c.is_ascii_alphanumeric())
-            });
-        if has_internal_upper || has_underscore || has_ext {
-            let low = tok.to_ascii_lowercase();
-            if !is_generic_stopword(&low) && seen.insert(low.clone()) {
-                out.push(low);
+        let norm = trimmed.replace('\\', "/");
+
+        // Path with `/` + source/config filename
+        if norm.contains('/')
+            && let Some(leaf) = norm.rsplit('/').next()
+            && has_known_code_extension(leaf)
+        {
+            push(leaf);
+            if let Some(parent) = norm.rsplit('/').nth(1)
+                && parent.len() >= 3
+            {
+                push(parent);
+            }
+            continue;
+        }
+
+        // Strip trailing `:line` or `:line:col` before checking extensions/identifiers
+        let no_line = norm
+            .split_once(':')
+            .filter(|(_, r)| !r.starts_with(':'))
+            .map(|(l, _)| l)
+            .unwrap_or(&norm);
+
+        if has_known_code_extension(no_line) {
+            push(no_line);
+            continue;
+        }
+
+        // Qualified C++/Rust `Scope::Symbol`
+        if no_line.contains("::") {
+            for seg in no_line.split("::") {
+                if seg.len() >= 3 && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    push(seg);
+                }
+            }
+            continue;
+        }
+
+        // Standalone code-cased identifier (`camelCase`, multi-cap `PascalCase`, `snake_case`, `SCREAMING_SNAKE`)
+        if no_line
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            let upper_count = no_line.chars().filter(|c| c.is_ascii_uppercase()).count();
+            let lower_count = no_line.chars().filter(|c| c.is_ascii_lowercase()).count();
+            let has_internal_upper = no_line.chars().skip(1).any(|c| c.is_ascii_uppercase());
+            let has_underscore =
+                no_line.contains('_') && no_line.chars().any(|c| c.is_ascii_alphanumeric());
+            let is_camel_or_pascal = has_internal_upper && lower_count > 0 && upper_count >= 1;
+            if is_camel_or_pascal || has_underscore {
+                push(no_line);
+            }
+        }
+    }
+
+    out
+}
+
+fn has_known_code_extension(tok: &str) -> bool {
+    let Some((stem, ext)) = tok.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty()
+        || !stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return false;
+    }
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "rs" | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "hpp"
+            | "hh"
+            | "cs"
+            | "java"
+            | "kt"
+            | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "py"
+            | "pyi"
+            | "go"
+            | "rc"
+            | "sln"
+            | "props"
+            | "vcxproj"
+            | "json"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "sql"
+            | "sh"
+            | "ps1"
+            | "hlsl"
+            | "glsl"
+            | "wgsl"
+            | "md"
+    )
+}
+
+fn split_tokens_from_code_refs(code_refs: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for r in code_refs {
+        let stem = r.rsplit_once('.').map(|(s, _)| s).unwrap_or(r);
+        for tok in split_ident_tokens(stem) {
+            if tok.len() >= 3 && !is_generic_stopword(&tok) && seen.insert(tok.clone()) {
+                out.push(tok);
             }
         }
     }
@@ -442,7 +627,7 @@ pub fn split_ident_tokens(input: &str) -> Vec<String> {
     out
 }
 
-fn extract_distinctive_tokens(prompt: &str) -> Vec<String> {
+fn extract_explicit_query_tokens(prompt: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for tok in split_ident_tokens(prompt) {
@@ -551,4 +736,52 @@ fn is_generic_stopword(w: &str) -> bool {
             | "users"
             | "documents"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn strict_mode_ignores_plain_english_prose_like_real_world_fps() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        fs::create_dir_all(repo.join("DboServer/Server/GameServer")).unwrap();
+        fs::write(
+            repo.join("DboServer/Server/GameServer/World.cpp"),
+            "CWorldCell* CWorld::GetWorldCell(int cellId)\n{\n    return nullptr;\n}\n",
+        )
+        .unwrap();
+
+        let prompt = "Analyze the codebase. I want you to outline to me real world ways we can improve performance. I'd want to see at minimum a 5x FPS increase.";
+        let res = synthesize_cold_map(repo, prompt, 140, ColdMapMode::StrictCodeTokens);
+        assert!(
+            res.is_none(),
+            "plain English prompt must not match World.cpp; got: {:?}",
+            res.map(|r| r.rendered)
+        );
+    }
+
+    #[test]
+    fn strict_mode_matches_code_shaped_identifiers_backticks_and_paths() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        fs::create_dir_all(repo.join("DboClient/Tool/TimelessLauncher")).unwrap();
+        fs::write(
+            repo.join("DboClient/Tool/TimelessLauncher/main.cpp"),
+            "const int kUiFiles[] = { 1, 2 };\nvoid SaveSessionToken(const char* tok)\n{\n}\n",
+        )
+        .unwrap();
+
+        let hit = synthesize_cold_map(
+            repo,
+            "Check `kUiFiles` and SaveSessionToken in TimelessLauncher/main.cpp",
+            140,
+            ColdMapMode::StrictCodeTokens,
+        )
+        .expect("expected strict cold-map hit on code-shaped tokens");
+        assert!(hit.rendered.contains("TimelessLauncher/main.cpp"));
+        assert!(hit.rendered.contains("kUiFiles"));
+    }
 }

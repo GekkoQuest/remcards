@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -124,6 +124,9 @@ pub struct SessionState {
     pub injected_cards: HashMap<String, String>,
     /// File path -> file hash + line ranges already read in this session.
     pub read_ledger: HashMap<String, ReadRecord>,
+    /// Large source files (>400L) whose compact `@` outline has already been injected once this session.
+    #[serde(default)]
+    pub outlined_files: HashSet<String>,
     pub last_user_input_hash: Option<String>,
     pub last_initial_num_steps: usize,
     pub tokens_injected_session: usize,
@@ -169,6 +172,7 @@ impl SessionState {
         {
             self.injected_cards.clear();
             self.read_ledger.clear();
+            self.outlined_files.clear();
             self.tokens_injected_session = 0;
             self.needs_working_set_reinject = true;
             self.last_initial_num_steps = initial_num_steps;

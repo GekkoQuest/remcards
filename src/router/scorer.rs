@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::anchor::{AnchorStatus, verify_card_anchors};
 use crate::deck::{Card, Deck, estimate_tokens, normalize_rel_path, tokens::COLD_MAP_BUDGET};
-use crate::hydrate::{ColdMapResult, hydrate_card_slices, synthesize_cold_map};
+use crate::hydrate::{ColdMapMode, ColdMapResult, hydrate_card_slices, synthesize_cold_map};
 use crate::router::bm25::Bm25Index;
 use crate::router::knapsack::{KnapsackItem, solve_knapsack};
 
@@ -26,6 +26,7 @@ pub struct RouteQuery {
     pub roi_multipliers: HashMap<String, f64>,
     pub min_threshold: f64,
     pub enable_cold_map: bool,
+    pub cold_map_mode: ColdMapMode,
 }
 
 impl Default for RouteQuery {
@@ -41,6 +42,7 @@ impl Default for RouteQuery {
             roi_multipliers: HashMap::new(),
             min_threshold: DEFAULT_MIN_SCORE,
             enable_cold_map: true,
+            cold_map_mode: ColdMapMode::StrictCodeTokens,
         }
     }
 }
@@ -264,7 +266,8 @@ pub fn route_deck(deck: &Deck, repo_root: &Path, query: &RouteQuery) -> RouteRes
     {
         let map_budget = COLD_MAP_BUDGET.min(effective_budget);
         if map_budget >= 40
-            && let Some(cm) = synthesize_cold_map(repo_root, prompt, map_budget)
+            && let Some(cm) =
+                synthesize_cold_map(repo_root, prompt, map_budget, query.cold_map_mode)
         {
             let cm_hash = crate::anchor::compute_content_hash(&cm.rendered);
             let already_sent = query

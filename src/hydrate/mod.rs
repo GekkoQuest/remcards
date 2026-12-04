@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::deck::{Card, SliceSpec, estimate_tokens};
 pub use callers::{CallerSites, CallerTarget, find_callers, find_callers_batch};
-pub use cold_map::{ColdMapResult, synthesize_cold_map};
+pub use cold_map::{ColdMapMode, ColdMapResult, extract_code_tokens, synthesize_cold_map};
 pub use symbols::{
     Lang, SymbolKind, SymbolSpan, detect_lang, extract_symbol_source, extract_symbols,
 };

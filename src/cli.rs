@@ -524,6 +524,7 @@ fn cmd_recall(
         session_remaining_budget: budget,
         roi_multipliers: compute_roi_multipliers(&repo_root, &loaded.merged),
         enable_cold_map,
+        cold_map_mode: crate::hydrate::ColdMapMode::ExplicitRecall,
         ..RouteQuery::default()
     };
 

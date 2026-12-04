@@ -3,6 +3,8 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::adapters::auto_distill::wrap_antigravity_command_for_distill;
+use crate::adapters::subagent_brief::build_subagent_brief;
 use crate::adapters::{
     HarnessAdapter, HookEvent, HookOutcome, InstallReport, InstallScope, ToolDecisionKind,
     quote_cmd_path, stage_global_binary,
@@ -145,6 +147,48 @@ impl HarnessAdapter for AntigravityAdapter {
                     ]
                 })
             }
+            (
+                HookEvent::PreToolUse {
+                    cwd,
+                    tool_name,
+                    args,
+                    ..
+                },
+                HookOutcome::ToolDecision {
+                    decision: ToolDecisionKind::Allow,
+                    reason,
+                },
+            ) => {
+                if let Some(wrapped_cmd) = wrap_antigravity_command_for_distill(tool_name, args) {
+                    json!({
+                        "decision": "allow",
+                        "overwrite": {
+                            "CommandLine": wrapped_cmd
+                        }
+                    })
+                } else if let Some(brief) = build_subagent_brief(cwd, tool_name, args)
+                    && let Some(orig_prompt) = args
+                        .get("Prompt")
+                        .or_else(|| args.get("prompt"))
+                        .and_then(|v| v.as_str())
+                {
+                    let key = if args.get("Prompt").is_some() {
+                        "Prompt"
+                    } else {
+                        "prompt"
+                    };
+                    json!({
+                        "decision": "allow",
+                        "overwrite": {
+                            key: format!("{orig_prompt}\n\n{brief}")
+                        }
+                    })
+                } else if let Some(r) = reason {
+                    json!({ "decision": "allow", "reason": r })
+                } else {
+                    json!({ "decision": "allow" })
+                }
+            }
             (HookEvent::PreToolUse { .. }, HookOutcome::ToolDecision { decision, reason }) => {
                 let dec_str = match decision {
                     ToolDecisionKind::Allow => "allow",
@@ -275,13 +319,14 @@ impl HarnessAdapter for AntigravityAdapter {
         )
         .map_err(|e| e.to_string())?;
 
-        // Ultra-compact ~45-token guidance rule (near-zero standing token tax)
+        // Crisp ~85-token operational rule covering live maps, rem_recall, rem_run, and subagent delegation
         let agents_md_path = rules_dir.join("AGENTS.md");
         let agents_md = "\
 # remcards
-- `[rem:...]` blocks give live code coordinates (`@` line ranges/callers), repo invariants (`!`), and dead-ends (`X`). Jump directly to cited lines instead of full-file scans.
-- Use `rem_run` for test/build/lint commands to get distilled failure output instead of raw logs.
-- Use `rem_recall` for targeted slices/cards and `rem_save` only for non-obvious repo invariants or traps.
+- `[rem:...]` blocks give live code coordinates (`@` line ranges/callers), repo invariants (`!`), and traps (`X`). Jump directly to cited lines instead of full-file scans.
+- Before reading unfamiliar files >200 lines or scanning directories, call `rem_recall` (`path: \"<file-or-dir>\"` or `path: \"<file> :: <sym> +callers\"`) for exact symbol line ranges.
+- Use `rem_run` for test/build/lint/grep commands to get compressed output; use `rem_save` only for non-obvious invariants or traps.
+- Subagents: Antigravity's `research` subagent has no MCP tools; prefer `self` when subagents need `rem_recall`/`rem_run`, or cite exact target file paths in the brief so `remcards` pre-hydrates `@` coordinates.
 ";
         fs::write(&agents_md_path, agents_md).map_err(|e| e.to_string())?;
 
@@ -325,5 +370,44 @@ mod tests {
 
         let noop = adapter.format_response(&ev, &HookOutcome::NoOp).unwrap();
         assert_eq!(noop, "{}");
+
+        // PreToolUse run_command rewrite via Antigravity `overwrite`
+        let pre_cmd = adapter
+            .parse_hook(
+                "pre-tool-use",
+                r#"{"conversationId":"c1","cwd":".","toolCall":{"name":"run_command","args":{"CommandLine":"cargo test -p auth"}}}"#,
+            )
+            .unwrap();
+        let cmd_resp = adapter
+            .format_response(
+                &pre_cmd,
+                &HookOutcome::ToolDecision {
+                    decision: ToolDecisionKind::Allow,
+                    reason: None,
+                },
+            )
+            .unwrap();
+        let cmd_val: Value = serde_json::from_str(&cmd_resp).unwrap();
+        assert_eq!(cmd_val["decision"], "allow");
+        assert!(
+            cmd_val["overwrite"]["CommandLine"]
+                .as_str()
+                .unwrap()
+                .contains(" run --cmd -- 'cargo test -p auth'")
+        );
+
+        // Denied run_command must stay denied and never emit `overwrite`
+        let deny_resp = adapter
+            .format_response(
+                &pre_cmd,
+                &HookOutcome::ToolDecision {
+                    decision: ToolDecisionKind::Deny,
+                    reason: Some("blocked".into()),
+                },
+            )
+            .unwrap();
+        let deny_val: Value = serde_json::from_str(&deny_resp).unwrap();
+        assert_eq!(deny_val["decision"], "deny");
+        assert!(deny_val.get("overwrite").is_none());
     }
 }

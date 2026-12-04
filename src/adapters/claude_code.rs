@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::adapters::auto_distill::wrap_claude_bash_for_distill;
 use crate::adapters::{
     HarnessAdapter, HookEvent, HookOutcome, InstallReport, InstallScope, ToolDecisionKind,
     load_or_init_json, quote_cmd_path, stage_global_binary, upsert_hook_group,
@@ -170,7 +171,7 @@ impl HarnessAdapter for ClaudeCodeAdapter {
                     ..
                 },
             ) => {
-                if let Some(updated_input) = wrap_bash_for_distill(tool_name, args) {
+                if let Some(updated_input) = wrap_claude_bash_for_distill(tool_name, args) {
                     json!({
                         "hookSpecificOutput": {
                             "hookEventName": "PreToolUse",
@@ -281,202 +282,10 @@ impl HarnessAdapter for ClaudeCodeAdapter {
     }
 }
 
-/// Automatically wraps standalone, high-noise Bash commands (tests, builds, lints, git diffs/greps)
-/// in `remcards run --cmd -- '...'` so Claude Code gets 93-96% log distillation without relying
-/// on the model choosing `rem_run`. Opt out anytime with `REMCARDS_NO_AUTO_DISTILL=1`.
-pub fn wrap_bash_for_distill(tool_name: &str, args: &Value) -> Option<Value> {
-    if std::env::var("REMCARDS_NO_AUTO_DISTILL").ok().as_deref() == Some("1") {
-        return None;
-    }
-    if !tool_name.eq_ignore_ascii_case("bash") {
-        return None;
-    }
-    if args
-        .get("run_in_background")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        return None;
-    }
-    let cmd = args.get("command").and_then(|v| v.as_str())?.trim();
-    if !should_auto_distill_bash(cmd) {
-        return None;
-    }
-
-    let bin = std::env::current_exe()
-        .ok()
-        .map(|p| {
-            let s = p.to_string_lossy().to_string();
-            if cfg!(windows) {
-                s.replace('\\', "/")
-            } else {
-                s
-            }
-        })
-        .unwrap_or_else(|| "remcards".to_string());
-
-    let wrapped = format!(
-        "{} run --cmd -- {}",
-        posix_single_quote(&bin),
-        posix_single_quote(cmd)
-    );
-    let mut updated = args.clone();
-    if let Some(obj) = updated.as_object_mut() {
-        obj.insert("command".to_string(), Value::String(wrapped));
-        Some(updated)
-    } else {
-        None
-    }
-}
-
-pub fn should_auto_distill_bash(cmd: &str) -> bool {
-    let trimmed = cmd.trim();
-    if trimmed.is_empty() || trimmed.len() > 500 {
-        return false;
-    }
-    let low = trimmed.to_ascii_lowercase();
-    // Never double-wrap remcards itself
-    if low.starts_with("remcards ")
-        || low.starts_with("\"remcards\"")
-        || low.starts_with("'remcards'")
-        || low.contains("remcards.exe ")
-        || low.contains("remcards run ")
-    {
-        return false;
-    }
-    // Reject commands with unquoted pipes, redirections, chaining, subshells, or newlines
-    if has_unquoted_shell_control(trimmed) {
-        return false;
-    }
-    // Reject interactive / watch / dev server modes
-    for tok in low.split_whitespace() {
-        if matches!(
-            tok,
-            "--watch" | "-w" | "--interactive" | "-i" | "--pdb" | "--ui" | "dev" | "serve"
-        ) {
-            return false;
-        }
-    }
-
-    // Strict allowlist of high-noise, non-interactive build/test/lint/git/search commands
-    const PREFIXES: &[&str] = &[
-        "cargo test",
-        "cargo check",
-        "cargo clippy",
-        "cargo build",
-        "cargo nextest",
-        "pytest",
-        "python -m pytest",
-        "python3 -m pytest",
-        "uv run pytest",
-        "ruff check",
-        "mypy ",
-        "vitest",
-        "jest",
-        "tsc",
-        "eslint",
-        "npx vitest",
-        "npx jest",
-        "npx tsc",
-        "npx eslint",
-        "pnpm test",
-        "pnpm run test",
-        "pnpm lint",
-        "pnpm run lint",
-        "pnpm build",
-        "pnpm run build",
-        "pnpm typecheck",
-        "npm test",
-        "npm run test",
-        "npm run build",
-        "npm run lint",
-        "yarn test",
-        "yarn build",
-        "yarn lint",
-        "bun test",
-        "go test",
-        "go build",
-        "go vet",
-        "git diff",
-        "git log",
-        "git status",
-        "git show",
-        "git grep",
-        "git ls-files",
-    ];
-    PREFIXES.iter().any(|p| {
-        if p.ends_with(' ') {
-            low.starts_with(p)
-        } else {
-            low == *p || low.starts_with(&format!("{p} "))
-        }
-    })
-}
-
-fn has_unquoted_shell_control(cmd: &str) -> bool {
-    let bytes = cmd.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut esc = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\n' || b == b'\r' {
-            return true;
-        }
-        if esc {
-            esc = false;
-            i += 1;
-            continue;
-        }
-        if in_single {
-            if b == b'\'' {
-                in_single = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double {
-            if b == b'\\' {
-                esc = true;
-            } else if b == b'"' {
-                in_double = false;
-            } else if b == b'`' || (b == b'$' && bytes.get(i + 1) == Some(&b'(')) {
-                return true;
-            }
-            i += 1;
-            continue;
-        }
-        match b {
-            b'\\' => esc = true,
-            b'\'' => in_single = true,
-            b'"' => in_double = true,
-            b'|' | b'>' | b'<' | b';' | b'&' | b'`' => return true,
-            b'$' if bytes.get(i + 1) == Some(&b'(') => return true,
-            _ => {}
-        }
-        i += 1;
-    }
-    in_single || in_double
-}
-
-fn posix_single_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::auto_distill::{TargetShell, should_auto_distill_command};
     use tempfile::TempDir;
 
     #[test]
@@ -553,16 +362,32 @@ mod tests {
         assert_eq!(v["hookSpecificOutput"]["updatedInput"]["timeout"], 30000);
 
         // 2. Quoted alternation inside git grep is allowed & rewritten safely
-        assert!(should_auto_distill_bash(
-            r#"git grep -n "foo|bar" src/auth"#
+        assert!(should_auto_distill_command(
+            r#"git grep -n "foo|bar" src/auth"#,
+            TargetShell::PosixBash
         ));
 
         // 3. Piped, chained, watch-mode, already-wrapped, or non-noisy commands are NOT rewritten
-        assert!(!should_auto_distill_bash("cargo test | head -n 20"));
-        assert!(!should_auto_distill_bash("cargo test && git status"));
-        assert!(!should_auto_distill_bash("vitest --watch"));
-        assert!(!should_auto_distill_bash("remcards run --cmd 'cargo test'"));
-        assert!(!should_auto_distill_bash("cat src/main.rs"));
+        assert!(!should_auto_distill_command(
+            "cargo test | head -n 20",
+            TargetShell::PosixBash
+        ));
+        assert!(!should_auto_distill_command(
+            "cargo test && git status",
+            TargetShell::PosixBash
+        ));
+        assert!(!should_auto_distill_command(
+            "vitest --watch",
+            TargetShell::PosixBash
+        ));
+        assert!(!should_auto_distill_command(
+            "remcards run --cmd 'cargo test'",
+            TargetShell::PosixBash
+        ));
+        assert!(!should_auto_distill_command(
+            "cat src/main.rs",
+            TargetShell::PosixBash
+        ));
 
         // 4. Denied commands ALWAYS stay denied (never rewritten!)
         let deny_resp = adapter

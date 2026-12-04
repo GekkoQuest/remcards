@@ -313,6 +313,7 @@ pub fn exec_rem_recall(args: &Value, cwd: &Path) -> (String, bool) {
         session_remaining_budget: budget,
         min_threshold: 2.0,
         enable_cold_map: true,
+        cold_map_mode: crate::hydrate::ColdMapMode::ExplicitRecall,
         ..RouteQuery::default()
     };
 

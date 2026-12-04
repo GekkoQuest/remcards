@@ -1,7 +1,9 @@
 pub mod antigravity;
+pub mod auto_distill;
 pub mod claude_code;
 pub mod codex;
 pub mod gemini_cli;
+pub mod subagent_brief;
 
 use globset::Glob;
 use regex::Regex;
@@ -11,10 +13,11 @@ use std::path::{Path, PathBuf};
 
 use crate::anchor::{compute_content_hash, verify_card_anchors};
 use crate::deck::{
-    ALWAYS_SESSION_START_CAP, DeckTier, GuardAction, GuardMatcher, estimate_tokens, find_repo_root,
-    load_merged_deck, write_deck_atomic,
+    ALWAYS_SESSION_START_CAP, DeckTier, GuardAction, GuardMatcher, SliceSpec, estimate_tokens,
+    find_repo_root, load_merged_deck, write_deck_atomic,
 };
-use crate::hydrate::hydrate_card_slices;
+use crate::hydrate::callers::is_searchable_source;
+use crate::hydrate::{hydrate_card_slices, hydrate_slice};
 use crate::router::{
     RouteQuery, route_deck,
     scorer::{normalize_workspace_path, render_card_capsule},
@@ -608,7 +611,7 @@ fn handle_pre_tool_use(
         }
     }
 
-    // 2. Track read ledger for redundant-read detection (skip internal remcards state files)
+    // 2. Track read ledger for redundant-read detection + 1-time large-file (>400L) auto-outline assist
     let is_internal_state = rel_path
         .as_deref()
         .is_some_and(|p| p.contains("/.remcards/state/") || p.starts_with(".remcards/state/"));
@@ -619,10 +622,11 @@ fn handle_pre_tool_use(
         let full = repo_root.join(rp);
         if let Ok(content) = fs::read_to_string(&full) {
             let fhash = compute_content_hash(&content);
+            let total_lines = content.lines().count();
             let start =
                 extract_usize_arg(args, &["StartLine", "start_line", "offset"]).unwrap_or(1);
             let end = extract_usize_arg(args, &["EndLine", "end_line", "limit"])
-                .unwrap_or_else(|| content.lines().count().max(1));
+                .unwrap_or_else(|| total_lines.max(1));
             if session.record_read(rp, &fhash, (start, end)) {
                 append_metric(
                     &repo_root,
@@ -631,6 +635,42 @@ fn handle_pre_tool_use(
                         path: rp.clone(),
                     },
                 );
+            }
+
+            // Queue a 1-time compact symbol outline when touching an unfamiliar large source file (>400 lines)
+            if total_lines > 400
+                && is_searchable_source(&full)
+                && !session.outlined_files.contains(rp)
+            {
+                let hydrated = hydrate_slice(
+                    &SliceSpec {
+                        path: rp.clone(),
+                        symbols: Vec::new(),
+                        include_callers: false,
+                    },
+                    &repo_root,
+                    16,
+                );
+                if !hydrated.missing && !hydrated.rendered.contains("(no top-level symbols parsed)")
+                {
+                    let mut note_lines = vec![format!("[rem:file-outline | {total_lines}L]")];
+                    let mut used = estimate_tokens(&note_lines[0]);
+                    for line in hydrated.rendered.lines() {
+                        let c = estimate_tokens(line);
+                        if used + c > 160 {
+                            break;
+                        }
+                        note_lines.push(line.to_string());
+                        used += c;
+                    }
+                    if note_lines.len() > 2 {
+                        session.outlined_files.insert(rp.clone());
+                        PendingSignals::push_unique(
+                            &mut session.pending_signals.notes,
+                            note_lines.join("\n"),
+                        );
+                    }
+                }
             }
         }
     }
@@ -822,4 +862,66 @@ fn is_read_tool(name: &str) -> bool {
 fn is_edit_tool(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
     low.contains("edit") || low.contains("write") || low.contains("replace")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    #[test]
+    fn large_file_read_queues_one_time_outline_on_next_pre_invocation() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("src")).unwrap();
+
+        let mut big = String::new();
+        for i in 0..420 {
+            big.push_str(&format!("// filler line {i}\n"));
+        }
+        big.push_str("pub fn render_frame(dt: f32) -> bool {\n    dt > 0.0\n}\n");
+        let file = repo.join("src/pipeline.rs");
+        fs::write(&file, big).unwrap();
+
+        let conv = "test-large-outline";
+        let _ = execute_hook_event(&HookEvent::PreToolUse {
+            conversation_id: conv.into(),
+            cwd: repo.to_path_buf(),
+            tool_name: "read_file".into(),
+            args: json!({"Path": file.to_string_lossy(), "StartLine": 1, "EndLine": 100}),
+        });
+
+        let out1 = execute_hook_event(&HookEvent::PreInvocation {
+            conversation_id: conv.into(),
+            cwd: repo.to_path_buf(),
+            last_user_input: String::new(),
+            invocation_num: 2,
+            initial_num_steps: 3,
+        });
+        match out1 {
+            HookOutcome::InjectSystemMessage(msg) => {
+                assert!(msg.contains("[rem:file-outline |"), "got: {msg}");
+                assert!(msg.contains("render_frame"), "got: {msg}");
+            }
+            other => panic!("expected InjectSystemMessage outline, got {other:?}"),
+        }
+
+        // Second read of the same file in the same session must NOT re-queue the outline
+        let _ = execute_hook_event(&HookEvent::PreToolUse {
+            conversation_id: conv.into(),
+            cwd: repo.to_path_buf(),
+            tool_name: "read_file".into(),
+            args: json!({"Path": file.to_string_lossy(), "StartLine": 101, "EndLine": 200}),
+        });
+        let out2 = execute_hook_event(&HookEvent::PreInvocation {
+            conversation_id: conv.into(),
+            cwd: repo.to_path_buf(),
+            last_user_input: String::new(),
+            invocation_num: 3,
+            initial_num_steps: 5,
+        });
+        assert_eq!(out2, HookOutcome::NoOp);
+    }
 }
